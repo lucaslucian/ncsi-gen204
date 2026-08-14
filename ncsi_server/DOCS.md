@@ -49,13 +49,54 @@ O mesmo vale para o Android via `connectivitycheck.gstatic.com` /
 | `GET /generate_204`, `/gen_204` | Android | `204` sem corpo | `503` `"No Internet"` |
 | `GET /health` | Monitoramento externo | `200` com status detalhado | `200` com status detalhado |
 
-Exemplo de resposta do `/health`:
+Exemplo de resposta do `/health` (`Content-Type: application/json`):
+```json
+{
+  "status": "ok",
+  "version": "1.1.2",
+  "timestamp": "2026-08-14T22:39:08",
+  "uptime_seconds": 86412,
+  "uptime_human": "1 day, 0:00:12",
+  "internet": {
+    "enabled": true,
+    "available": true,
+    "ipv4": true,
+    "ipv6": false,
+    "last_check": "2026-08-14T22:39:08",
+    "check_interval_seconds": 60,
+    "require_all_targets": false,
+    "targets": [
+      { "name": "Google (v4)", "ip": "8.8.8.8", "family": "ipv4", "online": true },
+      { "name": "Cloudflare (v4)", "ip": "1.1.1.1", "family": "ipv4", "online": true },
+      { "name": "Google (v6)", "ip": "2001:4860:4860::8888", "family": "ipv6", "online": false }
+    ]
+  },
+  "features": {
+    "subnet_filter": false,
+    "health_endpoint": true,
+    "internet_check": true,
+    "android_check": true,
+    "ipv6": true
+  },
+  "requests": {
+    "total": 4231,
+    "connecttest": 3800,
+    "ncsi": 120,
+    "android": 300,
+    "health": 8,
+    "forbidden": 0,
+    "not_found": 3,
+    "method_not_allowed": 0
+  }
+}
 ```
-OK
-Internet: online
-IPv4: online
-IPv6: offline
-```
+
+`status: "ok"` reflete que o **servidor** está de pé — não confundir
+com `internet.available`, que reflete o status real da conectividade.
+Isso é proposital: o `HEALTHCHECK` do Docker e o `watchdog` do
+Supervisor devem reiniciar o add-on se o *servidor* travar, não
+simplesmente porque a internet caiu (que é um estado legítimo a ser
+refletido aos clientes, não um bug do add-on).
 
 Todos os endpoints aceitam `GET` e `HEAD`. Qualquer outro método
 recebe `405`. Rotas não reconhecidas recebem `404`.

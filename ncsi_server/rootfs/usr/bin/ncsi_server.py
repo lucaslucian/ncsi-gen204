@@ -27,9 +27,13 @@ import urllib.request
 import urllib.error
 
 OPTIONS_PATH = Path("/data/options.json")
+ADDON_VERSION = "1.1.3"
+
 LOG_DIR = Path("/data")
 SUPERVISOR_TOKEN = os.environ.get("SUPERVISOR_TOKEN")
 SUPERVISOR_API = "http://supervisor/core/api/states/"
+
+START_TIME = datetime.now()
 
 INTERNET_TARGETS = [
     ("8.8.8.8", 443, "Google (v4)", False),
@@ -43,7 +47,6 @@ INTERNET_TARGETS = [
 CONNECT_TEST_BODY = b"Microsoft Connect Test"
 NCSI_BODY = b"Microsoft NCSI"
 NO_INTERNET_BODY = b"No Internet"
-HEALTH_OK = b"OK"
 
 
 def load_options():
@@ -105,10 +108,19 @@ def get_log_path():
 _log_lock = threading.Lock()
 
 
+_LOG_LEVEL_METHODS = {
+    "INFO": "info",
+    "WARN": "warning",
+    "WARNING": "warning",
+    "ERROR": "error",
+    "DEBUG": "debug",
+    "CRITICAL": "critical",
+}
+
+
 def log_line(msg, level="INFO"):
-    getattr(logger, level.lower(), logger.info)(msg)
-    if not CONFIG["features"].get("health_endpoint", True):
-        pass  # apenas para manter simetria; nao afeta escrita em arquivo
+    method_name = _LOG_LEVEL_METHODS.get(level.upper(), "info")
+    getattr(logger, method_name)(msg)
     with _log_lock:
         try:
             with open(get_log_path(), "a", encoding="utf-8") as f:
@@ -201,6 +213,35 @@ def get_internet_available():
         return _internet_state["available"], _internet_state["ipv4"], _internet_state["ipv6"]
 
 
+# ---------------------------------------------------------------------------
+# Contadores simples de requisições, para o /health
+# ---------------------------------------------------------------------------
+
+_stats_lock = threading.Lock()
+_stats = {
+    "total": 0,
+    "connecttest": 0,
+    "ncsi": 0,
+    "android": 0,
+    "health": 0,
+    "forbidden": 0,
+    "not_found": 0,
+    "method_not_allowed": 0,
+}
+
+
+def bump_stat(key: str):
+    with _stats_lock:
+        _stats["total"] += 1
+        if key in _stats:
+            _stats[key] += 1
+
+
+def get_stats_snapshot():
+    with _stats_lock:
+        return dict(_stats)
+
+
 def internet_check_loop():
     while True:
         try:
@@ -255,6 +296,51 @@ def ip_allowed(client_ip: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# Payload do /health
+# ---------------------------------------------------------------------------
+
+def build_health_payload() -> bytes:
+    internet_ok, ipv4_ok, ipv6_ok = get_internet_available()
+
+    with _internet_lock:
+        last_check = _internet_state["last_check"]
+        targets = [
+            {
+                "name": t["name"],
+                "ip": t["ip"],
+                "family": "ipv6" if t["is_v6"] else "ipv4",
+                "online": t["ok"],
+            }
+            for t in _internet_state["detail"]
+        ]
+
+    uptime = datetime.now() - START_TIME
+    uptime_seconds = int(uptime.total_seconds())
+
+    payload = {
+        "status": "ok",
+        "version": ADDON_VERSION,
+        "timestamp": datetime.now().isoformat(timespec="seconds"),
+        "uptime_seconds": uptime_seconds,
+        "uptime_human": str(timedelta(seconds=uptime_seconds)),
+        "internet": {
+            "enabled": CONFIG["features"]["internet_check"],
+            "available": internet_ok,
+            "ipv4": ipv4_ok,
+            "ipv6": ipv6_ok,
+            "last_check": last_check.isoformat(timespec="seconds") if last_check else None,
+            "check_interval_seconds": CONFIG["internet_check"]["interval_seconds"],
+            "require_all_targets": CONFIG["internet_check"]["require_all_targets"],
+            "targets": targets,
+        },
+        "features": dict(CONFIG["features"]),
+        "requests": get_stats_snapshot(),
+    }
+
+    return json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8")
+
+
+# ---------------------------------------------------------------------------
 # HTTP handler
 # ---------------------------------------------------------------------------
 
@@ -279,11 +365,13 @@ class NCSIHandler(BaseHTTPRequestHandler):
         client_ip = self._client_ip()
 
         if self.command not in ("GET", "HEAD"):
+            bump_stat("method_not_allowed")
             self._send(b"Method Not Allowed", 405)
             log_line(f"[{client_ip}] {self.command} {path} -> 405", "WARN")
             return
 
         if not ip_allowed(client_ip):
+            bump_stat("forbidden")
             self._send(b"Forbidden", 403)
             log_line(f"[{client_ip}] {self.command} {path} -> 403 (fora da subnet)", "WARN")
             return
@@ -291,6 +379,7 @@ class NCSIHandler(BaseHTTPRequestHandler):
         internet_ok, _, _ = get_internet_available()
 
         if path in ("/connecttest.txt", "/ncsi/connecttest.txt"):
+            bump_stat("connecttest")
             if internet_ok:
                 self._send(CONNECT_TEST_BODY)
                 log_line(f"[{client_ip}] {self.command} {path} -> 200 (connecttest)")
@@ -299,6 +388,7 @@ class NCSIHandler(BaseHTTPRequestHandler):
                 log_line(f"[{client_ip}] {self.command} {path} -> 503 (sem internet)", "WARN")
 
         elif path in ("/ncsi.txt", "/ncsi/ncsi.txt"):
+            bump_stat("ncsi")
             if internet_ok:
                 self._send(NCSI_BODY)
                 log_line(f"[{client_ip}] {self.command} {path} -> 200 (ncsi)")
@@ -311,6 +401,7 @@ class NCSIHandler(BaseHTTPRequestHandler):
             log_line(f"[{client_ip}] {self.command} {path} -> 204")
 
         elif CONFIG["features"]["android_check"] and path in ("/generate_204", "/gen_204"):
+            bump_stat("android")
             if internet_ok:
                 self._send(b"", 204)
                 log_line(f"[{client_ip}] {self.command} {path} -> 204 (android)")
@@ -319,20 +410,17 @@ class NCSIHandler(BaseHTTPRequestHandler):
                 log_line(f"[{client_ip}] {self.command} {path} -> 503 (android, sem internet)", "WARN")
 
         elif path == "/health":
+            bump_stat("health")
             if not CONFIG["features"]["health_endpoint"]:
                 self._send(b"Not Found", 404)
                 log_line(f"[{client_ip}] {self.command} {path} -> 404 (health desabilitado)", "WARN")
             else:
-                _, ipv4_ok, ipv6_ok = get_internet_available()
-                text = (
-                    f"OK\nInternet: {'online' if internet_ok else 'offline'}\n"
-                    f"IPv4: {'online' if ipv4_ok else 'offline'}\n"
-                    f"IPv6: {'online' if ipv6_ok else 'offline'}\n"
-                )
-                self._send(text.encode())
+                body = build_health_payload()
+                self._send(body, 200, content_type="application/json")
                 log_line(f"[{client_ip}] {self.command} {path} -> 200 (health)")
 
         else:
+            bump_stat("not_found")
             self._send(b"Not Found", 404)
             log_line(f"[{client_ip}] {self.command} {path} -> 404", "WARN")
 

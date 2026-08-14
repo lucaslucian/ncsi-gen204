@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.3 — 2026-08-14
+
+- Corrigido `DeprecationWarning` no log (`logger.warn` → `logger.warning`).
+- `/health` reescrito como JSON estruturado e profissional: versão do
+  add-on, uptime, timestamp, status detalhado por alvo de checagem de
+  internet (nome, IP, família, online/offline), contadores de
+  requisições por tipo de endpoint. Antes era um texto simples de 3
+  linhas.
+
 ## 1.1.2 — 2026-08-14
 
 - **Correção crítica**: removido o `apparmor.txt` customizado. Ele
