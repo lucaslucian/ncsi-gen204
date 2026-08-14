@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.6 — 2026-08-14
+
+- **Correção**: removido o campo `watchdog` do `config.yaml`. O
+  linter oficial de add-ons rejeita esse campo por completo agora
+  (tanto a forma antiga em string/URL quanto a booleana que havíamos
+  colocado na 1.1.5) — `Error: 'watchdog', is obsolete`. O
+  `HEALTHCHECK` nativo do `Dockerfile` já é suficiente: o Supervisor
+  usa o status de saúde do container automaticamente, sem precisar de
+  nenhuma declaração extra no `config.yaml`.
+
 ## 1.1.5 — 2026-08-14
 
 - **Mudança de design**: `features.health_endpoint` foi **removido**.

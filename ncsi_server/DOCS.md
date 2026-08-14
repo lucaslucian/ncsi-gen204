@@ -54,7 +54,7 @@ Exemplo de resposta do `/health` (`Content-Type: application/json`):
 ```json
 {
   "status": "ok",
-  "version": "1.1.5",
+  "version": "1.1.6",
   "timestamp": "2026-08-14T22:39:08",
   "uptime_seconds": 86412,
   "uptime_human": "1 day, 0:00:12",
@@ -93,10 +93,10 @@ Exemplo de resposta do `/health` (`Content-Type: application/json`):
 
 `status: "ok"` reflete que o **servidor** está de pé — não confundir
 com `internet.available`, que reflete o status real da conectividade.
-Isso é proposital: o `HEALTHCHECK` do Docker e o `watchdog` do
-Supervisor devem reiniciar o add-on se o *servidor* travar, não
-simplesmente porque a internet caiu (que é um estado legítimo a ser
-refletido aos clientes, não um bug do add-on).
+Isso é proposital: o `HEALTHCHECK` nativo do `Dockerfile` (consultado
+automaticamente pelo Supervisor) deve reiniciar o add-on se o
+*servidor* travar, não simplesmente porque a internet caiu (que é um
+estado legítimo a ser refletido aos clientes, não um bug do add-on).
 
 Todos os endpoints aceitam `GET` e `HEAD`. Qualquer outro método
 recebe `405`. Rotas não reconhecidas recebem `404`.
@@ -176,9 +176,11 @@ do Android nessa rede.
 **`/health` não é desligável**
 Diferente das outras funções, `/health` **não tem toggle** — ele é
 sempre servido, independente da configuração. Isso é proposital: o
-`HEALTHCHECK` do `Dockerfile` e o `watchdog: true` do `config.yaml`
-dependem desse endpoint para saber se o container está saudável e
-decidir se reinicia o add-on automaticamente. Tornar isso opcional
+`HEALTHCHECK` nativo do `Dockerfile` depende desse endpoint, e o
+Supervisor consulta o status de saúde do container automaticamente
+para decidir se reinicia o add-on (não é preciso — e desde versões
+recentes do Supervisor, nem é mais aceito — declarar um campo
+`watchdog` no `config.yaml` para isso). Tornar `/health` opcional
 permitiria configurar sem querer um loop de reinício (o Supervisor
 ficaria reiniciando um add-on que na verdade está funcionando
 normalmente, só porque `/health` sumiu). Se você só quer reduzir

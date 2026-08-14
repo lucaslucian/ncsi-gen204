@@ -27,7 +27,7 @@ import urllib.request
 import urllib.error
 
 OPTIONS_PATH = Path("/data/options.json")
-ADDON_VERSION = "1.1.5"
+ADDON_VERSION = "1.1.6"
 
 LOG_DIR = Path("/data")
 SUPERVISOR_TOKEN = os.environ.get("SUPERVISOR_TOKEN")
