@@ -1,0 +1,49 @@
+configuration:
+  allowed_subnet:
+    name: "Subnet IPv4 permitida"
+    description: "CIDR permitido para receber respostas quando subnet_filter está ativo (ex: 10.0.0.0/24)"
+  allowed_subnet_v6:
+    name: "Subnet IPv6 permitida"
+    description: "CIDR permitido para clientes IPv6 quando subnet_filter está ativo. Vazio = não filtra IPv6"
+  features:
+    name: "Funções (liga/desliga)"
+    description: "Habilita ou desabilita funções individuais do servidor"
+  features.subnet_filter:
+    name: "Filtro de subnet"
+    description: "Restringe respostas a clientes dentro de allowed_subnet / allowed_subnet_v6"
+  features.health_endpoint:
+    name: "Endpoint de saúde"
+    description: "Expõe GET /health com status do servidor e da internet"
+  features.internet_check:
+    name: "Checagem real de internet"
+    description: "Verifica conectividade real (Google/Cloudflare) antes de responder as sondas como 'conectado'"
+  features.android_check:
+    name: "Checagem Android"
+    description: "Responde /generate_204 e /gen_204 (checagem de conectividade do Android)"
+  features.ipv6:
+    name: "IPv6"
+    description: "Inclui alvos IPv6 na checagem de conectividade de internet"
+  internet_check:
+    name: "Configurações da checagem de internet"
+    description: "Parâmetros da verificação real de conectividade"
+  internet_check.interval_seconds:
+    name: "Intervalo de checagem (segundos)"
+    description: "Com que frequência reverificar a internet (resultado fica em cache entre checagens)"
+  internet_check.timeout_ms:
+    name: "Timeout (ms)"
+    description: "Timeout por tentativa de conexão a cada alvo"
+  internet_check.require_all_targets:
+    name: "Exigir todos os alvos"
+    description: "Se true, TODOS os alvos de uma família (v4/v6) precisam responder para considerar online. Se false, um já basta"
+  logging:
+    name: "Configurações de log"
+    description: "Rotação e retenção do arquivo de log"
+  logging.max_size_mb:
+    name: "Tamanho máx. do log (MB)"
+    description: "Rotaciona para um novo arquivo ao passar desse tamanho"
+  logging.retention_days:
+    name: "Retenção de log (dias)"
+    description: "Apaga arquivos de log mais antigos que esse número de dias"
+  publish_sensors:
+    name: "Publicar sensores"
+    description: "Publica as entidades sensor.ncsi_internet / _ipv4 / _ipv6 no Home Assistant"

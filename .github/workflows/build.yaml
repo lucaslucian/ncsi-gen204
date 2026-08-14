@@ -1,0 +1,50 @@
+name: Build de teste (multi-arch)
+
+# Builda a imagem para cada arquitetura suportada, sem publicar em
+# lugar nenhum. Serve so para garantir que o Dockerfile nao quebra em
+# aarch64/armv7 antes de alguem com Raspberry Pi tentar instalar.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build ${{ matrix.arch }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, aarch64, armv7]
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            base_image: ghcr.io/home-assistant/amd64-base:3.19
+          - arch: aarch64
+            platform: linux/arm64
+            base_image: ghcr.io/home-assistant/aarch64-base:3.19
+          - arch: armv7
+            platform: linux/arm/v7
+            base_image: ghcr.io/home-assistant/armv7-base:3.19
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup QEMU (emula outras arquiteturas no runner amd64)
+        uses: docker/setup-qemu-action@v3
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build (sem push)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./ncsi_server
+          platforms: ${{ matrix.platform }}
+          push: false
+          build-args: |
+            BUILD_FROM=${{ matrix.base_image }}
+          tags: ncsi_server:test-${{ matrix.arch }}

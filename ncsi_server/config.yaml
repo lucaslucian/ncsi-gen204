@@ -1,0 +1,65 @@
+name: "NCSI Server"
+version: "1.1.0"
+slug: "ncsi_server"
+description: "Servidor central de checagem de conectividade (NCSI Windows, Android e internet real) para redes locais"
+url: "https://github.com/lucaslucian/ncsi-gen204/tree/main/ncsi_server"
+arch:
+  - amd64
+  - aarch64
+  - armv7
+startup: services
+boot: auto
+init: false
+
+# Escuta direto na porta do host (necessário para os clientes NCSI baterem em :80)
+host_network: true
+
+# O Supervisor chama esse endpoint periodicamente; se parar de responder
+# (ou responder erro), o add-on é reiniciado automaticamente.
+# Requer features.health_endpoint = true (padrão).
+watchdog: "http://[HOST]:80/health"
+
+ports:
+  "80/tcp": 80
+ports_description:
+  "80/tcp": "Porta HTTP para as sondas NCSI/Android (Windows espera porta 80 fixa)"
+
+options:
+  allowed_subnet: "10.0.0.0/24"
+  allowed_subnet_v6: ""
+  features:
+    subnet_filter: false
+    health_endpoint: true
+    internet_check: true
+    android_check: true
+    ipv6: true
+  internet_check:
+    interval_seconds: 60
+    timeout_ms: 1500
+    require_all_targets: false
+  logging:
+    max_size_mb: 1
+    retention_days: 3
+  publish_sensors: true
+
+schema:
+  allowed_subnet: "str"
+  allowed_subnet_v6: "str?"
+  features:
+    subnet_filter: "bool"
+    health_endpoint: "bool"
+    internet_check: "bool"
+    android_check: "bool"
+    ipv6: "bool"
+  internet_check:
+    interval_seconds: "int(10,3600)"
+    timeout_ms: "int(200,10000)"
+    require_all_targets: "bool"
+  logging:
+    max_size_mb: "int(1,50)"
+    retention_days: "int(1,30)"
+  publish_sensors: "bool"
+
+# Permite ao add-on chamar a API do Supervisor/Core para publicar sensores
+hassio_api: true
+homeassistant_api: true
