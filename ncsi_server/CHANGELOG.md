@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.2 — 2026-08-14
+
+- **Correção crítica**: removido o `apparmor.txt` customizado. Ele
+  bloqueava a execução do `/init` (s6-overlay, usado pelas imagens
+  base do Home Assistant), causando o erro
+  `/bin/sh: can't open '/init': Permission denied` e o add-on nunca
+  subia. O add-on agora usa o perfil AppArmor padrão do Supervisor.
+
 ## 1.1.1 — 2026-08-14
 
 - Removido `armv7` de `arch`/`build_from` (arquitetura descontinuada
