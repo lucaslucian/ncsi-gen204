@@ -1,23 +1,16 @@
 name: "NCSI Server"
-version: "1.1.0"
+version: "1.1.1"
 slug: "ncsi_server"
 description: "Servidor central de checagem de conectividade (NCSI Windows, Android e internet real) para redes locais"
 url: "https://github.com/lucaslucian/ncsi-gen204/tree/main/ncsi_server"
 arch:
   - amd64
   - aarch64
-  - armv7
 startup: services
-boot: auto
 init: false
 
 # Escuta direto na porta do host (necessário para os clientes NCSI baterem em :80)
 host_network: true
-
-# O Supervisor chama esse endpoint periodicamente; se parar de responder
-# (ou responder erro), o add-on é reiniciado automaticamente.
-# Requer features.health_endpoint = true (padrão).
-watchdog: "http://[HOST]:80/health"
 
 ports:
   "80/tcp": 80

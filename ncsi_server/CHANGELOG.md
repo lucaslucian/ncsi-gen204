@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.1 — 2026-08-14
+
+- Removido `armv7` de `arch`/`build_from` (arquitetura descontinuada
+  desde Home Assistant 2025.12).
+- Removido `boot: auto` do `config.yaml` (é o valor padrão, o linter
+  do add-on aponta como redundante).
+- Substituído o campo `watchdog` (obsoleto) por `HEALTHCHECK` nativo
+  do Docker no `Dockerfile`, consultando `/health` a cada 30s.
+- Corrigido aviso `DL3006` do hadolint (tag da imagem base já fixada
+  via `build.yaml`/`BUILD_FROM`).
+
 ## 1.1.0 — 2026-08-14
 
 - Ícone e logo do add-on (aparecem na loja e na aba do add-on).

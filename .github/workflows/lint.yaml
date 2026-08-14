@@ -51,8 +51,10 @@ jobs:
         with:
           dockerfile: ncsi_server/Dockerfile
           # DL3018: pin de versao de pacote apk - deixamos livre de proposito
-          # (queremos sempre o python3 mais recente do Alpine base)
-          ignore: DL3018
+          #   (queremos sempre o python3 mais recente do Alpine base)
+          # DL3006: a tag da imagem base ja e fixada em build.yaml via
+          #   BUILD_FROM, o hadolint nao enxerga isso estaticamente
+          ignore: DL3018,DL3006
 
   python-check:
     name: Sintaxe e lint do servidor Python

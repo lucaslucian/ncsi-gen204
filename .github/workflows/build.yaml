@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch: [amd64, aarch64, armv7]
+        arch: [amd64, aarch64]
         include:
           - arch: amd64
             platform: linux/amd64
@@ -25,9 +25,6 @@ jobs:
           - arch: aarch64
             platform: linux/arm64
             base_image: ghcr.io/home-assistant/aarch64-base:3.19
-          - arch: armv7
-            platform: linux/arm/v7
-            base_image: ghcr.io/home-assistant/armv7-base:3.19
 
     steps:
       - name: Checkout
