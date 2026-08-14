@@ -68,6 +68,10 @@ esperado vs. observado, incluindo trecho relevante do log do add-on
 (aba **Log**, com `logging.retention_days` mantendo histórico em
 `/data/ncsi_*.log` dentro do add-on).
 
+Este é um projeto mantido no tempo livre, então correções e respostas
+podem demorar um pouco — mas toda issue é lida e agradecida de
+verdade. 🙂
+
 ---
 
 *Este projeto foi desenvolvido com o auxílio de IA (Claude, da Anthropic).*

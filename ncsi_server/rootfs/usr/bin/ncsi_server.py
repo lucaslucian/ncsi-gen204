@@ -27,7 +27,7 @@ import urllib.request
 import urllib.error
 
 OPTIONS_PATH = Path("/data/options.json")
-ADDON_VERSION = "1.1.3"
+ADDON_VERSION = "1.1.4"
 
 LOG_DIR = Path("/data")
 SUPERVISOR_TOKEN = os.environ.get("SUPERVISOR_TOKEN")
@@ -170,8 +170,12 @@ def tcp_check(ip, port, timeout_ms):
 
 def update_internet_status():
     cfg = CONFIG["internet_check"]
+    ipv6_enabled = CONFIG["features"]["ipv6"]
+
     results = []
     for ip, port, name, is_v6 in INTERNET_TARGETS:
+        if is_v6 and not ipv6_enabled:
+            continue  # features.ipv6=false -> nem testa os alvos IPv6
         ok = tcp_check(ip, port, cfg["timeout_ms"])
         results.append({"ip": ip, "name": name, "ok": ok, "is_v6": is_v6})
 
@@ -184,7 +188,7 @@ def update_internet_status():
         available = all(r["ok"] for r in results)
     else:
         ipv4_ok = any(r["ok"] for r in v4_results)
-        ipv6_ok = any(r["ok"] for r in v6_results)
+        ipv6_ok = any(r["ok"] for r in v6_results) if v6_results else False
         available = ipv4_ok or ipv6_ok
 
     with _internet_lock:
@@ -202,8 +206,9 @@ def update_internet_status():
                         {"friendly_name": "NCSI Internet", "device_class": "connectivity"})
         publish_sensor("sensor.ncsi_internet_ipv4", "on" if ipv4_ok else "off",
                         {"friendly_name": "NCSI Internet IPv4", "device_class": "connectivity"})
-        publish_sensor("sensor.ncsi_internet_ipv6", "on" if ipv6_ok else "off",
-                        {"friendly_name": "NCSI Internet IPv6", "device_class": "connectivity"})
+        if ipv6_enabled:
+            publish_sensor("sensor.ncsi_internet_ipv6", "on" if ipv6_ok else "off",
+                            {"friendly_name": "NCSI Internet IPv6", "device_class": "connectivity"})
 
 
 def get_internet_available():

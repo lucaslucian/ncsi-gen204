@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1.4 — 2026-08-14
+
+- **Correção**: `features.ipv6: false` agora realmente exclui os
+  alvos IPv6 da checagem de internet (antes, a flag só aparecia no
+  log e os alvos IPv6 eram testados de qualquer forma).
+- Com `features.ipv6: false`, `sensor.ncsi_internet_ipv6` deixa de
+  ser publicado (em vez de publicar sempre "off", o que seria
+  enganoso).
+- `DOCS.md`: nova seção "Comportamentos importantes" detalhando o
+  que acontece com `internet_check`, `ipv6`, `android_check`,
+  `health_endpoint` e `subnet_filter` desligados/parcialmente
+  configurados.
+- `README.md`: aviso de que o projeto é mantido em tempo livre e
+  issues podem demorar a serem respondidas.
+
 ## 1.1.3 — 2026-08-14
 
 - Corrigido `DeprecationWarning` no log (`logger.warn` → `logger.warning`).

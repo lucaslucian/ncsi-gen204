@@ -12,6 +12,7 @@ clientes, troubleshooting) na aba **Documentação** deste add-on.
 - [Arquitetura](#arquitetura)
 - [Endpoints expostos](#endpoints-expostos)
 - [Configuração do add-on](#configuração-do-add-on)
+- [Comportamentos importantes](#comportamentos-importantes)
 - [Configurando os clientes](#configurando-os-clientes)
 - [Sensores publicados](#sensores-publicados)
 - [Testando](#testando)
@@ -53,7 +54,7 @@ Exemplo de resposta do `/health` (`Content-Type: application/json`):
 ```json
 {
   "status": "ok",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "timestamp": "2026-08-14T22:39:08",
   "uptime_seconds": 86412,
   "uptime_human": "1 day, 0:00:12",
@@ -128,6 +129,74 @@ editáveis via UI): `8.8.8.8`, `8.8.4.4`, `1.1.1.1`, `1.0.0.1` (IPv4) e
 `2001:4860:4860::8888`, `2606:4700:4700::1111` (IPv6), todos na porta
 `443`.
 
+## Comportamentos importantes
+
+Alguns efeitos colaterais das opções não são óbvios só pela tabela
+acima — vale ler antes de desligar alguma flag.
+
+**`features.internet_check: false`**
+Desliga completamente a checagem real de internet, não só "para de
+atualizar":
+- A thread de checagem **nunca inicia** — nenhuma conexão é feita
+  contra Google/Cloudflare, nenhum uso de rede extra.
+- `/connecttest.txt`, `/ncsi.txt` e `/generate_204` respondem
+  **sempre sucesso**, mesmo que a internet real esteja fora do ar.
+  É o comportamento "sempre conectado" (igual ao script original que
+  inspirou este add-on).
+- **Nenhum sensor de internet é publicado** (`sensor.ncsi_internet`,
+  `_ipv4`, `_ipv6`) — a publicação inteira vive dentro do ciclo de
+  checagem, que não roda. Se você já tinha esses sensores de uma
+  execução anterior com `internet_check: true`, eles ficam com o
+  último valor conhecido, parados, no Home Assistant (o add-on não os
+  remove).
+- No `/health`, o bloco `internet` aparece com `"enabled": false` e os
+  campos `available`/`ipv4`/`ipv6` ficam presos nos valores padrão
+  (`true`), e `targets` vem vazio — isso **não** significa que a
+  internet foi testada e está OK, significa que não foi testada.
+
+**`features.ipv6: false`**
+Os 2 alvos IPv6 (Google e Cloudflare) são **excluídos da checagem**,
+não apenas ignorados no resultado — economiza o tempo de timeout
+deles a cada ciclo. Consequências:
+- `internet.ipv6` no `/health` sempre aparece `false`, e `targets` só
+  lista os 4 alvos IPv4.
+- `sensor.ncsi_internet_ipv6` **não é publicado** no Home Assistant
+  (em vez de publicar sempre "off", o que seria enganoso — pareceria
+  que a internet IPv6 caiu, quando na verdade nunca foi testada).
+- Isso é independente de você ter configurado `ActiveWebProbeHostV6`
+  no `.reg` dos clientes Windows — a sonda IPv6 do Windows continua
+  recebendo resposta normal (a menos que `internet_check` também
+  esteja desligado ou a checagem IPv4 já tenha falhado).
+
+**`features.android_check: false`**
+`/generate_204` e `/gen_204` deixam de ser reconhecidos e passam a
+cair no tratamento padrão de rota desconhecida: `404 Not Found`. Isso
+faz o Android voltar a considerar a rede "sem internet" (ou "rede
+sem acesso à internet"), então só desligue se você não usa a checagem
+do Android nessa rede.
+
+**`features.health_endpoint: false`**
+`/health` também cai em `404 Not Found`. Isso quebra o `HEALTHCHECK`
+do `Dockerfile`, que depende desse endpoint — o Supervisor vai marcar
+o container como "unhealthy" mesmo que o servidor esteja funcionando
+normalmente para as sondas NCSI/Android. Não recomendado desligar
+essa opção.
+
+**`features.subnet_filter: true` com `allowed_subnet_v6` vazio**
+`subnet_filter` liga o filtro, mas cada família de IP (v4/v6) só é
+filtrada se o CIDR correspondente estiver preenchido. Deixar
+`allowed_subnet_v6` vazio com `subnet_filter: true` significa
+"filtra IPv4 pelo `allowed_subnet`, mas aceita qualquer cliente
+IPv6" — não é um bug, é o comportamento esperado para redes que só
+têm CIDR IPv4 definido, mas pode surpreender quem espera que o filtro
+cubra as duas famílias igualmente.
+
+**`internet_check.require_all_targets: true` com `features.ipv6: false`**
+Como não sobra nenhum alvo IPv6 pra testar, `internet.ipv6` no
+`/health` sempre será `false` (nunca `true`) — o cálculo trata "sem
+alvos para testar" como "não confirmado", nunca como "aprovado por
+omissão".
+
 ## Configurando os clientes
 
 ### 1. DNS interno
@@ -184,12 +253,17 @@ diretamente, sem chave de registro equivalente ao Windows.
 
 ## Sensores publicados
 
-Com `publish_sensors: true`, o add-on cria/atualiza automaticamente:
+Com `publish_sensors: true` e `features.internet_check: true`, o
+add-on cria/atualiza automaticamente:
 
 - `sensor.ncsi_internet` — `on`/`off`, status geral (IPv4 OR IPv6, ou
   AND se `require_all_targets=true`)
 - `sensor.ncsi_internet_ipv4` — `on`/`off`
-- `sensor.ncsi_internet_ipv6` — `on`/`off`
+- `sensor.ncsi_internet_ipv6` — `on`/`off`, **só é criado se
+  `features.ipv6: true`**; com IPv6 desligado, esse sensor
+  simplesmente não existe (ver [Comportamentos importantes](#comportamentos-importantes))
+
+Se `internet_check: false`, nenhum desses três sensores é publicado.
 
 Exemplo de automação para notificar queda de internet:
 
