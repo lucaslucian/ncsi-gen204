@@ -11,9 +11,6 @@ configuration:
   features.subnet_filter:
     name: "Filtro de subnet"
     description: "Restringe respostas a clientes dentro de allowed_subnet / allowed_subnet_v6"
-  features.health_endpoint:
-    name: "Endpoint de saúde"
-    description: "Expõe GET /health com status do servidor e da internet"
   features.internet_check:
     name: "Checagem real de internet"
     description: "Verifica conectividade real (Google/Cloudflare) antes de responder as sondas como 'conectado'"

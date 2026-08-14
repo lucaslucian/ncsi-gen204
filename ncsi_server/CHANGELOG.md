@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1.5 — 2026-08-14
+
+- **Mudança de design**: `features.health_endpoint` foi **removido**.
+  `/health` agora é sempre servido, independente de configuração.
+  Motivo: desde a 1.1.2 o `HEALTHCHECK`/`watchdog` do Supervisor
+  depende desse endpoint para decidir se reinicia o add-on; deixar
+  isso desligável permitia configurar sem querer um loop de reinício
+  (Supervisor reiniciando um add-on saudável só porque `/health`
+  sumiu). Se você tinha `health_endpoint: false` configurado, essa
+  opção é ignorada a partir desta versão — `/health` volta a
+  responder normalmente.
+- Adicionado `watchdog: true` no `config.yaml` (estava faltando desde
+  a 1.1.2 — o `HEALTHCHECK` existia no Dockerfile, mas nada dizia ao
+  Supervisor para agir sobre ele).
+
 ## 1.1.4 — 2026-08-14
 
 - **Correção**: `features.ipv6: false` agora realmente exclui os

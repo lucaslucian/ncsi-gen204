@@ -27,7 +27,7 @@ import urllib.request
 import urllib.error
 
 OPTIONS_PATH = Path("/data/options.json")
-ADDON_VERSION = "1.1.4"
+ADDON_VERSION = "1.1.5"
 
 LOG_DIR = Path("/data")
 SUPERVISOR_TOKEN = os.environ.get("SUPERVISOR_TOKEN")
@@ -55,7 +55,6 @@ def load_options():
         "allowed_subnet_v6": "",
         "features": {
             "subnet_filter": False,
-            "health_endpoint": True,
             "internet_check": True,
             "android_check": True,
             "ipv6": True,
@@ -415,14 +414,13 @@ class NCSIHandler(BaseHTTPRequestHandler):
                 log_line(f"[{client_ip}] {self.command} {path} -> 503 (android, sem internet)", "WARN")
 
         elif path == "/health":
+            # Sempre disponível, independente de qualquer feature flag:
+            # é infraestrutura usada pelo HEALTHCHECK/watchdog do
+            # Supervisor, não uma função opcional (ver DOCS.md).
             bump_stat("health")
-            if not CONFIG["features"]["health_endpoint"]:
-                self._send(b"Not Found", 404)
-                log_line(f"[{client_ip}] {self.command} {path} -> 404 (health desabilitado)", "WARN")
-            else:
-                body = build_health_payload()
-                self._send(body, 200, content_type="application/json")
-                log_line(f"[{client_ip}] {self.command} {path} -> 200 (health)")
+            body = build_health_payload()
+            self._send(body, 200, content_type="application/json")
+            log_line(f"[{client_ip}] {self.command} {path} -> 200 (health)")
 
         else:
             bump_stat("not_found")
@@ -454,7 +452,6 @@ def main():
     log_line("=== NCSI Add-on iniciado ===")
     log_line(
         f"Config: subnet_filter={CONFIG['features']['subnet_filter']} "
-        f"health_endpoint={CONFIG['features']['health_endpoint']} "
         f"internet_check={CONFIG['features']['internet_check']} "
         f"android_check={CONFIG['features']['android_check']} "
         f"ipv6={CONFIG['features']['ipv6']}"

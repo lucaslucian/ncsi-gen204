@@ -11,9 +11,6 @@ configuration:
   features.subnet_filter:
     name: "Subnet filter"
     description: "Restrict responses to clients within allowed_subnet / allowed_subnet_v6"
-  features.health_endpoint:
-    name: "Health endpoint"
-    description: "Expose GET /health with server and internet status"
   features.internet_check:
     name: "Real internet check"
     description: "Verify real internet connectivity (Google/Cloudflare) before answering probes as 'connected'"

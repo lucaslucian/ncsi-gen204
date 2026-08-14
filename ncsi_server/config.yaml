@@ -1,5 +1,5 @@
 name: "NCSI Server"
-version: "1.1.4"
+version: "1.1.5"
 slug: "ncsi_server"
 description: "Servidor central de checagem de conectividade (NCSI Windows, Android e internet real) para redes locais"
 url: "https://github.com/lucaslucian/ncsi-gen204/tree/main/ncsi_server"
@@ -12,6 +12,13 @@ init: false
 # Escuta direto na porta do host (necessário para os clientes NCSI baterem em :80)
 host_network: true
 
+# Ativa o watchdog do Supervisor: ele observa o status de saúde do
+# container (reportado pelo HEALTHCHECK no Dockerfile, que consulta
+# /health) e reinicia o add-on automaticamente se ficar "unhealthy"
+# por tempo demais. /health é sempre servido (não é uma feature
+# desligável) — ver DOCS.md, seção "Comportamentos importantes".
+watchdog: true
+
 ports:
   "80/tcp": 80
 ports_description:
@@ -22,7 +29,6 @@ options:
   allowed_subnet_v6: ""
   features:
     subnet_filter: false
-    health_endpoint: true
     internet_check: true
     android_check: true
     ipv6: true
@@ -40,7 +46,6 @@ schema:
   allowed_subnet_v6: "str?"
   features:
     subnet_filter: "bool"
-    health_endpoint: "bool"
     internet_check: "bool"
     android_check: "bool"
     ipv6: "bool"

@@ -54,7 +54,7 @@ Exemplo de resposta do `/health` (`Content-Type: application/json`):
 ```json
 {
   "status": "ok",
-  "version": "1.1.3",
+  "version": "1.1.5",
   "timestamp": "2026-08-14T22:39:08",
   "uptime_seconds": 86412,
   "uptime_human": "1 day, 0:00:12",
@@ -74,7 +74,6 @@ Exemplo de resposta do `/health` (`Content-Type: application/json`):
   },
   "features": {
     "subnet_filter": false,
-    "health_endpoint": true,
     "internet_check": true,
     "android_check": true,
     "ipv6": true
@@ -113,7 +112,6 @@ add-on na interface do Home Assistant, com nome e descrição traduzidos
 | `allowed_subnet` | `10.0.0.0/24` | CIDR IPv4 permitido a receber respostas (só aplica se `subnet_filter=true`) |
 | `allowed_subnet_v6` | `""` | CIDR IPv6 permitido (vazio = não filtra IPv6, mesmo com `subnet_filter=true`) |
 | `features.subnet_filter` | `false` | Restringe respostas por subnet; clientes fora recebem `403` |
-| `features.health_endpoint` | `true` | Habilita `/health`; se `false`, retorna `404` |
 | `features.internet_check` | `true` | Checa internet real antes de responder OK nas sondas. Se `false`, sempre responde sucesso (comportamento "sempre conectado", como o script original) |
 | `features.android_check` | `true` | Habilita `/generate_204` e `/gen_204` |
 | `features.ipv6` | `true` | Inclui os alvos IPv6 (Google/Cloudflare) na checagem de internet |
@@ -175,12 +173,18 @@ faz o Android voltar a considerar a rede "sem internet" (ou "rede
 sem acesso à internet"), então só desligue se você não usa a checagem
 do Android nessa rede.
 
-**`features.health_endpoint: false`**
-`/health` também cai em `404 Not Found`. Isso quebra o `HEALTHCHECK`
-do `Dockerfile`, que depende desse endpoint — o Supervisor vai marcar
-o container como "unhealthy" mesmo que o servidor esteja funcionando
-normalmente para as sondas NCSI/Android. Não recomendado desligar
-essa opção.
+**`/health` não é desligável**
+Diferente das outras funções, `/health` **não tem toggle** — ele é
+sempre servido, independente da configuração. Isso é proposital: o
+`HEALTHCHECK` do `Dockerfile` e o `watchdog: true` do `config.yaml`
+dependem desse endpoint para saber se o container está saudável e
+decidir se reinicia o add-on automaticamente. Tornar isso opcional
+permitiria configurar sem querer um loop de reinício (o Supervisor
+ficaria reiniciando um add-on que na verdade está funcionando
+normalmente, só porque `/health` sumiu). Se você só quer reduzir
+ruído no log desse endpoint, ele não é contabilizado nos contadores
+de erro (`not_found`, etc.) e pode ser filtrado depois via
+`logging.retention_days` menor.
 
 **`features.subnet_filter: true` com `allowed_subnet_v6` vazio**
 `subnet_filter` liga o filtro, mas cada família de IP (v4/v6) só é
