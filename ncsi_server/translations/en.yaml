@@ -41,6 +41,9 @@ configuration:
   logging.retention_days:
     name: "Log retention (days)"
     description: "Delete log files older than this many days"
+  logging.verbose_requests:
+    name: "Verbose request logging"
+    description: "true = log every request (current behavior). false = only log 404/403/405/503 and errors/warnings; expected 200/204 responses are not logged"
   publish_sensors:
     name: "Publish sensors"
     description: "Publish sensor.ncsi_internet / _ipv4 / _ipv6 entities to Home Assistant"

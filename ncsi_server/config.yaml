@@ -1,5 +1,5 @@
 name: "NCSI Server"
-version: "1.1.6"
+version: "1.2.0"
 slug: "ncsi_server"
 description: "Servidor central de checagem de conectividade (NCSI Windows, Android e internet real) para redes locais"
 url: "https://github.com/lucaslucian/ncsi-gen204/tree/main/ncsi_server"
@@ -38,6 +38,7 @@ options:
   logging:
     max_size_mb: 1
     retention_days: 3
+    verbose_requests: true
   publish_sensors: true
 
 schema:
@@ -55,6 +56,7 @@ schema:
   logging:
     max_size_mb: "int(1,50)"
     retention_days: "int(1,30)"
+    verbose_requests: "bool"
   publish_sensors: "bool"
 
 # Permite ao add-on chamar a API do Supervisor/Core para publicar sensores

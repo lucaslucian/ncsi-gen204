@@ -27,7 +27,7 @@ import urllib.request
 import urllib.error
 
 OPTIONS_PATH = Path("/data/options.json")
-ADDON_VERSION = "1.1.6"
+ADDON_VERSION = "1.2.0"
 
 LOG_DIR = Path("/data")
 SUPERVISOR_TOKEN = os.environ.get("SUPERVISOR_TOKEN")
@@ -64,7 +64,7 @@ def load_options():
             "timeout_ms": 1500,
             "require_all_targets": False,
         },
-        "logging": {"max_size_mb": 1, "retention_days": 3},
+        "logging": {"max_size_mb": 1, "retention_days": 3, "verbose_requests": True},
         "publish_sensors": True,
     }
     if OPTIONS_PATH.exists():
@@ -126,6 +126,23 @@ def log_line(msg, level="INFO"):
                 f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} [{level}] {msg}\n")
         except Exception as e:
             logger.error("Falha ao escrever log: %s", e)
+
+
+def log_request(client_ip, method, path, status, note="", level="INFO"):
+    """
+    Log de uma requisição HTTP individual, respeitando
+    logging.verbose_requests:
+      - true  (padrão): loga toda requisição, como hoje.
+      - false: só loga requisições com level != INFO (ou seja, os
+        casos já marcados como WARN/ERROR no código: 403, 404, 405,
+        503, e qualquer erro inesperado). Respostas normais/esperadas
+        (200, 204 para rotas conhecidas) deixam de gerar log.
+    """
+    verbose = CONFIG["logging"].get("verbose_requests", True)
+    if not verbose and level.upper() == "INFO":
+        return
+    suffix = f" ({note})" if note else ""
+    log_line(f"[{client_ip}] {method} {path} -> {status}{suffix}", level)
 
 
 def cleanup_old_logs():
@@ -371,13 +388,13 @@ class NCSIHandler(BaseHTTPRequestHandler):
         if self.command not in ("GET", "HEAD"):
             bump_stat("method_not_allowed")
             self._send(b"Method Not Allowed", 405)
-            log_line(f"[{client_ip}] {self.command} {path} -> 405", "WARN")
+            log_request(client_ip, self.command, path, 405, level="WARN")
             return
 
         if not ip_allowed(client_ip):
             bump_stat("forbidden")
             self._send(b"Forbidden", 403)
-            log_line(f"[{client_ip}] {self.command} {path} -> 403 (fora da subnet)", "WARN")
+            log_request(client_ip, self.command, path, 403, "fora da subnet", level="WARN")
             return
 
         internet_ok, _, _ = get_internet_available()
@@ -386,46 +403,46 @@ class NCSIHandler(BaseHTTPRequestHandler):
             bump_stat("connecttest")
             if internet_ok:
                 self._send(CONNECT_TEST_BODY)
-                log_line(f"[{client_ip}] {self.command} {path} -> 200 (connecttest)")
+                log_request(client_ip, self.command, path, 200, "connecttest")
             else:
                 self._send(NO_INTERNET_BODY, 503)
-                log_line(f"[{client_ip}] {self.command} {path} -> 503 (sem internet)", "WARN")
+                log_request(client_ip, self.command, path, 503, "sem internet", level="WARN")
 
         elif path in ("/ncsi.txt", "/ncsi/ncsi.txt"):
             bump_stat("ncsi")
             if internet_ok:
                 self._send(NCSI_BODY)
-                log_line(f"[{client_ip}] {self.command} {path} -> 200 (ncsi)")
+                log_request(client_ip, self.command, path, 200, "ncsi")
             else:
                 self._send(NO_INTERNET_BODY, 503)
-                log_line(f"[{client_ip}] {self.command} {path} -> 503 (sem internet)", "WARN")
+                log_request(client_ip, self.command, path, 503, "sem internet", level="WARN")
 
         elif path == "/redirect":
             self._send(b"", 204)
-            log_line(f"[{client_ip}] {self.command} {path} -> 204")
+            log_request(client_ip, self.command, path, 204)
 
         elif CONFIG["features"]["android_check"] and path in ("/generate_204", "/gen_204"):
             bump_stat("android")
             if internet_ok:
                 self._send(b"", 204)
-                log_line(f"[{client_ip}] {self.command} {path} -> 204 (android)")
+                log_request(client_ip, self.command, path, 204, "android")
             else:
                 self._send(NO_INTERNET_BODY, 503)
-                log_line(f"[{client_ip}] {self.command} {path} -> 503 (android, sem internet)", "WARN")
+                log_request(client_ip, self.command, path, 503, "android, sem internet", level="WARN")
 
         elif path == "/health":
             # Sempre disponível, independente de qualquer feature flag:
-            # é infraestrutura usada pelo HEALTHCHECK/watchdog do
-            # Supervisor, não uma função opcional (ver DOCS.md).
+            # é infraestrutura usada pelo HEALTHCHECK do Supervisor,
+            # não uma função opcional (ver DOCS.md).
             bump_stat("health")
             body = build_health_payload()
             self._send(body, 200, content_type="application/json")
-            log_line(f"[{client_ip}] {self.command} {path} -> 200 (health)")
+            log_request(client_ip, self.command, path, 200, "health")
 
         else:
             bump_stat("not_found")
             self._send(b"Not Found", 404)
-            log_line(f"[{client_ip}] {self.command} {path} -> 404", "WARN")
+            log_request(client_ip, self.command, path, 404, level="WARN")
 
     def do_GET(self):
         self._handle()

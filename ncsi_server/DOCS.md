@@ -54,7 +54,7 @@ Exemplo de resposta do `/health` (`Content-Type: application/json`):
 ```json
 {
   "status": "ok",
-  "version": "1.1.6",
+  "version": "1.2.0",
   "timestamp": "2026-08-14T22:39:08",
   "uptime_seconds": 86412,
   "uptime_human": "1 day, 0:00:12",
@@ -120,6 +120,7 @@ add-on na interface do Home Assistant, com nome e descrição traduzidos
 | `internet_check.require_all_targets` | `false` | `true` = todos os alvos de uma família (v4/v6) precisam responder para considerar online; `false` = um já basta |
 | `logging.max_size_mb` | `1` | Rotaciona para um novo arquivo de log ao passar desse tamanho |
 | `logging.retention_days` | `3` | Apaga arquivos de log com mais de N dias |
+| `logging.verbose_requests` | `true` | `true` = loga toda requisição (comportamento original). `false` = loga só o que já é tratado como aviso/erro (`403`, `404`, `405`, `503`, exceções) — respostas esperadas (`200`/`204` em rotas reconhecidas) deixam de gerar linha de log |
 | `publish_sensors` | `true` | Publica sensores no Home Assistant (ver abaixo) |
 
 Alvos usados na checagem real de internet (fixos no código, não
@@ -202,6 +203,21 @@ Como não sobra nenhum alvo IPv6 pra testar, `internet.ipv6` no
 `/health` sempre será `false` (nunca `true`) — o cálculo trata "sem
 alvos para testar" como "não confirmado", nunca como "aprovado por
 omissão".
+
+**`logging.verbose_requests: false`**
+Reduz bastante o volume de log em redes com muitos clientes ou
+sondas frequentes — só continuam sendo gravadas as linhas que já
+eram marcadas como aviso/erro no código: filtro de subnet (`403`),
+método não permitido (`405`), rota desconhecida (`404`), sondas
+respondendo `503` por falta de internet real, e qualquer exceção
+inesperada durante o processamento. Requisições legítimas e
+esperadas (`200`/`204` em `/connecttest.txt`, `/ncsi.txt`,
+`/generate_204`, `/health`, `/redirect`) deixam de gerar linha de
+log. Mensagens de sistema (inicialização, resumo da checagem
+periódica de internet, limpeza de logs antigos) **não são afetadas**
+por essa opção — continuam sendo gravadas de qualquer forma, já que
+não são ruído por-requisição. Combine com `logging.retention_days`
+baixo se quiser manter os arquivos ainda mais enxutos.
 
 ## Configurando os clientes
 

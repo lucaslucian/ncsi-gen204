@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.0 — 2026-08-14
+
+- **Nova opção**: `logging.verbose_requests` (padrão `true`).
+  Desligada, o log passa a registrar só requisições com problema
+  (`403`, `404`, `405`, `503`, erros/exceções) em vez de toda
+  requisição — reduz bastante o volume em redes com muitos clientes.
+  Mensagens de sistema (inicialização, checagem periódica de
+  internet, limpeza de log) continuam sendo gravadas normalmente,
+  independente dessa opção.
+
 ## 1.1.6 — 2026-08-14
 
 - **Correção**: removido o campo `watchdog` do `config.yaml`. O
