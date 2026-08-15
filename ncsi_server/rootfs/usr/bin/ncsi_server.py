@@ -27,7 +27,7 @@ import urllib.request
 import urllib.error
 
 OPTIONS_PATH = Path("/data/options.json")
-ADDON_VERSION = "1.2.0"
+ADDON_VERSION = "1.2.2"
 
 LOG_DIR = Path("/data")
 SUPERVISOR_TOKEN = os.environ.get("SUPERVISOR_TOKEN")
@@ -465,6 +465,50 @@ def is_port_in_use(port: int, host: str = "127.0.0.1") -> bool:
         return s.connect_ex((host, port)) == 0
 
 
+CONFIG_CHECK_SECONDS = 3  # intervalo do "polling" leve (só um stat(), não reparseia)
+
+
+def reload_config_loop():
+    """
+    Observa /data/options.json e recarrega a config só quando o
+    arquivo realmente muda, para que mudanças feitas na aba
+    Configuração do add-on (ex: ligar/desligar
+    logging.verbose_requests) tenham efeito sem precisar reiniciar o
+    add-on manualmente.
+
+    Em vez de reparsear o JSON inteiro em intervalo fixo, checa só o
+    timestamp de modificação do arquivo (uma chamada stat(), quase
+    grátis) a cada CONFIG_CHECK_SECONDS, e só lê/reparseia quando esse
+    timestamp muda de verdade. Isso deixa a detecção rápida (poucos
+    segundos) sem desperdiçar trabalho quando nada mudou.
+    """
+    global CONFIG
+    last_mtime = None
+    try:
+        last_mtime = OPTIONS_PATH.stat().st_mtime
+    except FileNotFoundError:
+        pass
+
+    while True:
+        time.sleep(CONFIG_CHECK_SECONDS)
+        try:
+            current_mtime = OPTIONS_PATH.stat().st_mtime
+        except FileNotFoundError:
+            continue
+
+        if current_mtime == last_mtime:
+            continue  # arquivo nao mudou, nao vale a pena reparsear
+
+        last_mtime = current_mtime
+        try:
+            new_config = load_options()
+            if new_config != CONFIG:
+                CONFIG = new_config
+                log_line("Configuração recarregada (mudança detectada em options.json)")
+        except Exception as e:
+            log_line(f"Erro ao recarregar config: {e}", "ERROR")
+
+
 def main():
     log_line("=== NCSI Add-on iniciado ===")
     log_line(
@@ -497,6 +541,8 @@ def main():
         target=lambda: (time.sleep(3600), cleanup_old_logs()),
         daemon=True,
     ).start()
+
+    threading.Thread(target=reload_config_loop, daemon=True).start()
 
     # --- Bind real: mesmo com a checagem acima, uma corrida de outro ------
     # processo tomando a porta entre o check e o bind ainda e possivel.

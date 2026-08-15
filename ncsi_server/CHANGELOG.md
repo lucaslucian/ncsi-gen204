@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.2.2 — 2026-08-14
+
+- **Melhoria**: a recarga automática de configuração agora é baseada
+  no timestamp de modificação de `/data/options.json` (checagem leve
+  via `stat()` a cada ~3s), em vez de reparsear o JSON inteiro a cada
+  30s independente de ter mudado algo. Resultado: detecção mais
+  rápida (poucos segundos, em vez de até 30s) e menos trabalho
+  desperdiçado quando a config não muda.
+
+## 1.2.1 — 2026-08-14
+
+- **Correção de comportamento**: a configuração (`/data/options.json`)
+  agora é recarregada automaticamente a cada ~30s, em vez de só ser
+  lida uma vez na inicialização. Antes, mudar qualquer opção pela UI
+  (incluindo `logging.verbose_requests`) exigia reiniciar o add-on
+  manualmente para ter efeito — hoje isso ainda é necessário
+  especificamente para `features.internet_check` (`false` → `true`),
+  mas todas as outras opções aplicam sozinhas.
+
 ## 1.2.0 — 2026-08-14
 
 - **Nova opção**: `logging.verbose_requests` (padrão `true`).

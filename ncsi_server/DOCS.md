@@ -54,7 +54,7 @@ Exemplo de resposta do `/health` (`Content-Type: application/json`):
 ```json
 {
   "status": "ok",
-  "version": "1.2.0",
+  "version": "1.2.2",
   "timestamp": "2026-08-14T22:39:08",
   "uptime_seconds": 86412,
   "uptime_human": "1 day, 0:00:12",
@@ -218,6 +218,19 @@ periódica de internet, limpeza de logs antigos) **não são afetadas**
 por essa opção — continuam sendo gravadas de qualquer forma, já que
 não são ruído por-requisição. Combine com `logging.retention_days`
 baixo se quiser manter os arquivos ainda mais enxutos.
+
+**Recarga de configuração é automática, mas não instantânea**
+O add-on observa o timestamp de modificação de `/data/options.json` e
+recarrega a config assim que ele muda (checagem leve a cada ~3s, sem
+reparsear o JSON à toa quando nada mudou) — você vai ver uma linha
+`Configuração recarregada` no log quando isso acontecer, tipicamente
+poucos segundos depois de salvar na aba Configuração. Uma ressalva:
+- **Exceção**: ligar `features.internet_check` de `false` para
+  `true` em tempo real *não* inicia a checagem de internet. A thread
+  de checagem só é criada uma vez, na inicialização, se a opção já
+  estava `true` naquele momento. Se você mudou de `false` para
+  `true`, reinicie o add-on manualmente (aba Info → Reiniciar) para
+  que a checagem realmente comece a rodar.
 
 ## Configurando os clientes
 
