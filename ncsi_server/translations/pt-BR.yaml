@@ -32,15 +32,15 @@ configuration:
   internet_check.require_all_targets:
     name: "Exigir todos os alvos"
     description: "Se true, TODOS os alvos habilitados precisam responder para considerar online. Se false, um já basta"
+  internet_check.targets:
+    name: "Destinos de teste"
+    description: "IPs ou URLs HTTP/HTTPS com IP literal, separados por vírgula. Vazio usa Google e Cloudflare."
   logging:
     name: "Configurações de log"
-    description: "Rotação e retenção do arquivo de log"
+    description: "Retenção de até 6 horas e limite total de 50 MiB"
   logging.max_size_mb:
     name: "Tamanho máx. do log (MB)"
     description: "Rotaciona para um novo arquivo ao passar desse tamanho"
-  logging.retention_days:
-    name: "Retenção de log (dias)"
-    description: "Apaga arquivos de log mais antigos que esse número de dias"
   logging.verbose_requests:
     name: "Log detalhado de requisições"
     description: "true = loga toda requisição (comportamento atual). false = loga só 404/403/405/503 e erros/avisos; respostas esperadas (200/204) não são logadas"

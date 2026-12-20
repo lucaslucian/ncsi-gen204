@@ -1,5 +1,5 @@
 name: "NCSI Server"
-version: "1.3.0"
+version: "1.3.1"
 slug: "ncsi_server"
 description: "Servidor central de checagem de conectividade (NCSI Windows, Android e internet real) para redes locais"
 url: "https://github.com/lucaslucian/ncsi-gen204/tree/main/ncsi_server"
@@ -29,9 +29,9 @@ options:
     interval_seconds: 60
     timeout_ms: 1500
     require_all_targets: false
+    targets: ""
   logging:
     max_size_mb: 1
-    retention_days: 3
     verbose_requests: true
   publish_sensors: true
 
@@ -47,9 +47,9 @@ schema:
     interval_seconds: "int(10,3600)"
     timeout_ms: "int(200,10000)"
     require_all_targets: "bool"
+    targets: "str?"
   logging:
     max_size_mb: "int(1,50)"
-    retention_days: "int(1,30)"
     verbose_requests: "bool"
   publish_sensors: "bool"
 

@@ -1,7 +1,7 @@
 # NCSI Server
 
 O add-on responde às sondas HTTP do Windows e do Android na porta 80 do
-Home Assistant. O teste de conectividade mede o acesso TCP do servidor
+Home Assistant. Por padrão, o teste mede o acesso TCP do servidor
 aos destinos abaixo. Cada cliente pode ter rotas ou restrições diferentes.
 
 ## Endpoints expostos
@@ -34,17 +34,37 @@ add-on na interface do Home Assistant, com nome e descrição traduzidos
 | `features.android_check` | `true` | Habilita `/generate_204` e `/gen_204` |
 | `features.ipv6` | `true` | Inclui os alvos IPv6 (Google/Cloudflare) na checagem de internet |
 | `internet_check.interval_seconds` | `60` | Intervalo entre checagens reais de internet (resultado fica em cache nesse período) |
-| `internet_check.timeout_ms` | `1500` | Timeout por tentativa de conexão TCP a cada alvo |
+| `internet_check.timeout_ms` | `1500` | Tempo limite de cada operação de rede |
 | `internet_check.require_all_targets` | `false` | `true` = todos os alvos habilitados precisam responder para considerar online; `false` = um já basta |
+| `internet_check.targets` | `""` | Até 12 destinos separados por vírgula. Vazio usa os padrões abaixo. |
 | `logging.max_size_mb` | `1` | Rotaciona para um novo arquivo de log ao passar desse tamanho |
-| `logging.retention_days` | `3` | Apaga arquivos de log com mais de N dias |
 | `logging.verbose_requests` | `true` | `true` = loga toda requisição (comportamento original). `false` = loga só o que já é tratado como aviso/erro (`403`, `404`, `405`, `503`, exceções) — respostas esperadas (`200`/`204` em rotas reconhecidas) deixam de gerar linha de log |
 | `publish_sensors` | `true` | Publica sensores no Home Assistant (ver abaixo) |
 
-Alvos usados na checagem real de internet (fixos no código, não
-editáveis via UI): `8.8.8.8`, `8.8.4.4`, `1.1.1.1`, `1.0.0.1` (IPv4) e
-`2001:4860:4860::8888`, `2606:4700:4700::1111` (IPv6), todos na porta
-`443`.
+Destinos TCP padrão na porta 443: `8.8.8.8`, `8.8.4.4`, `1.1.1.1`,
+`1.0.0.1`, `2001:4860:4860::8888` e `2606:4700:4700::1111`.
+
+Para substituir os padrões, preencha **Destinos de teste**. Um IP simples
+testa TCP na porta 443. Uma URL faz GET e exige HTTP 2xx sem seguir
+redirecionamentos. HTTPS valida o certificado para o IP. Use IPs literais,
+sem credenciais, parâmetros ou fragmentos. O caminho fica visível no /health.
+Exemplo de formato com endereços de documentação que devem ser substituídos:
+
+```text
+192.0.2.10, https://192.0.2.20/status, http://[2001:db8::1]/generate_204
+```
+
+Com a regra padrão, um destino TCP bem-sucedido pode manter o estado geral
+online mesmo com falha HTTP. Para exigir acesso web, use apenas URLs ou
+ative a exigência de todos os alvos.
+
+## Arquivos de log
+
+O add-on mantém até seis horas em `/data/ncsi_*.log`. A limpeza roda a cada
+minuto e descarta o minuto mais antigo inteiro. O teto total de 50 MiB
+pode encurtar esse histórico. A opção antiga `retention_days` é ignorada.
+A atualização remove entradas antigas dos arquivos diários existentes.
+A retenção do console do Home Assistant é independente.
 
 ## Funcionamento
 
@@ -56,12 +76,18 @@ editáveis via UI): `8.8.8.8`, `8.8.4.4`, `1.1.1.1`, `1.0.0.1` (IPv4) e
   Sem filtro, limite o acesso à rede local pelo firewall.
 - As opções são verificadas a cada 3 segundos. Uma alteração inválida
   mantém a configuração anterior. Na primeira partida, erros de leitura
-  ou validação impedem o início. A limpeza de logs roda a cada hora.
+  ou validação impedem o início. Avisos idênticos de configuração são agrupados.
 - Os destinos são testados em paralelo. Antes do primeiro resultado,
   as sondas retornam 503. Uma primeira leitura negativa indica offline.
-  Após ficar online, uma falha geral dispara nova leitura em 2 segundos.
+  Após ficar online, uma falha geral ou de uma família dispara nova leitura em 2 segundos.
   A segunda falha confirma a queda. Um sucesso recupera o estado imediatamente.
-  Os estados de cada família refletem a última leitura sem essa espera.
+  Após uma queda geral, o intervalo passa a 10 segundos até a recuperação.
+- Uma sonda exige estado geral positivo e sucesso da família usada pelo
+  cliente. Sem alvos IPv6 ativos, sondas IPv6 recebem 503. Nesse caso,
+  remova os registros AAAA das sondas ou configure um alvo IPv6.
+- Se a checagem parar de produzir resultados, o estado expira após dois
+  intervalos mais o timeout (121,5 s por padrão). O /health indica
+  `stale: true` e as sondas respondem 503 até a próxima leitura válida.
 - Desligar features.internet_check interrompe novos ciclos e publicações.
   Testes em andamento podem terminar. As sondas passam a indicar sucesso
   e os estados por família ficam nulos no JSON. Religar dispara nova leitura.
@@ -128,7 +154,8 @@ O bloco `internet` de /health e os atributos do sensor geral incluem
 `targets[].latency_ms` (nulo em falhas), `duration_ms`, `last_success`
 (horário com fuso), `consecutive_failures` e `downtime_seconds` (desde
 a primeira falha após confirmação). O campo `requests` mostra contadores
-desde o início do processo. No sensor, esses dados são amostrados a cada ciclo.
+desde o início do processo. A publicação ocorre ao mudar o estado e a cada
+cinco minutos se estiver estável. Para métricas de cada ciclo, use /health.
 
 Exemplo de automação para notificar queda de internet:
 

@@ -12,7 +12,10 @@ Publica sensores no Home Assistant via API do Supervisor:
   sensor.ncsi_internet_ipv6   (on/off)
 """
 
+import http.client
 import ipaddress
+import re
+from urllib.parse import urlsplit
 import json
 from concurrent.futures import ThreadPoolExecutor
 import logging
@@ -28,7 +31,7 @@ from pathlib import Path
 import urllib.request
 
 OPTIONS_PATH = Path("/data/options.json")
-ADDON_VERSION = "1.3.0"
+ADDON_VERSION = "1.3.1"
 
 LOG_DIR = Path("/data")
 SUPERVISOR_TOKEN = os.environ.get("SUPERVISOR_TOKEN")
@@ -50,6 +53,27 @@ NCSI_BODY = b"Microsoft NCSI"
 NO_INTERNET_BODY = b"No Internet"
 
 
+def parse_targets(value):
+    if not value.strip():
+        return INTERNET_TARGETS
+    targets = []
+    for raw in dict.fromkeys(part.strip() for part in value.split(",")):
+        if len(targets) >= 12 or not raw or not raw.isascii() or any(c.isspace() for c in raw):
+            raise ValueError("internet_check.targets")
+        if "://" in raw:
+            url = urlsplit(raw)
+            if (url.scheme not in ("http", "https") or url.username is not None
+                    or url.query or url.fragment or url.port == 0):
+                raise ValueError("URL de teste inválida")
+            addr = ipaddress.ip_address(url.hostname or "")
+            port = url.port or (443 if url.scheme == "https" else 80)
+        else:
+            addr = ipaddress.ip_address(raw)
+            port = 443
+        targets.append((str(addr), port, raw, addr.version == 6))
+    return targets
+
+
 def load_options():
     defaults = {
         "allowed_subnet": "10.0.0.0/24",
@@ -64,8 +88,9 @@ def load_options():
             "interval_seconds": 60,
             "timeout_ms": 1500,
             "require_all_targets": False,
+            "targets": "",
         },
-        "logging": {"max_size_mb": 1, "retention_days": 3, "verbose_requests": True},
+        "logging": {"max_size_mb": 1, "verbose_requests": True},
         "publish_sensors": True,
     }
     with OPTIONS_PATH.open(encoding="utf-8") as f:
@@ -73,8 +98,10 @@ def load_options():
     if not isinstance(options, dict):
         raise ValueError("Configuração inválida")
     limits = {"interval_seconds": (10, 3600), "timeout_ms": (200, 10000),
-              "max_size_mb": (1, 50), "retention_days": (1, 30)}
+              "max_size_mb": (1, 50)}
     for key, default in defaults.items():
+        if key not in options and key != "allowed_subnet_v6":
+            raise ValueError(f"Campo ausente: {key}")
         value = options.get(key, default)
         if key == "allowed_subnet_v6" and value is None:
             value = ""
@@ -82,7 +109,11 @@ def load_options():
             raise ValueError(key)
         if isinstance(default, dict):
             for field, initial in default.items():
+                if field not in value and field not in ("targets", "verbose_requests"):
+                    raise ValueError(f"Campo ausente: {key}.{field}")
                 item = value.get(field, initial)
+                if field == "targets" and item is None:
+                    item = ""
                 if type(item) is not type(initial):
                     raise ValueError(field)
                 if field in limits:
@@ -96,6 +127,9 @@ def load_options():
         cidr = defaults[key]
         if cidr and ipaddress.ip_network(cidr, strict=False).version != family:
             raise ValueError(key)
+    targets = parse_targets(defaults["internet_check"]["targets"])
+    if not defaults["features"]["ipv6"] and all(t[3] for t in targets):
+        raise ValueError("Nenhum destino IPv4 habilitado")
     return defaults
 
 
@@ -107,21 +141,25 @@ console_handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(me
 logger.addHandler(console_handler)
 
 
-def get_log_path():
-    date_part = datetime.now().strftime("%Y-%m-%d")
-    max_bytes = CONFIG["logging"]["max_size_mb"] * 1024 * 1024
-    base = LOG_DIR / f"ncsi_{date_part}.log"
-    if not base.exists() or base.stat().st_size < max_bytes:
-        return base
-    i = 2
-    while True:
-        candidate = LOG_DIR / f"ncsi_{date_part}_{i}.log"
-        if not candidate.exists() or candidate.stat().st_size < max_bytes:
-            return candidate
-        i += 1
-
-
+LOG_BUDGET = 50 * 1024 * 1024
 _log_lock = threading.Lock()
+_log_path = None
+_log_bytes = 0
+_LOG_PATTERN = re.compile(r"ncsi_\d{4}-\d{2}-\d{2}(?:T\d{4})?(?:_\d+)?\.log")
+
+
+def append_log(line):
+    global _log_path, _log_bytes
+    prefix = datetime.now().strftime("ncsi_%Y-%m-%dT%H%M_")
+    limit = CONFIG["logging"]["max_size_mb"] * 1024 * 1024
+    if (_log_path is None or _log_path.parent != LOG_DIR
+            or not _log_path.name.startswith(prefix)
+            or _log_bytes + len(line) > LOG_BUDGET
+            or (_log_path.exists() and _log_path.stat().st_size + len(line) > limit)):
+        prune_logs(len(line))
+        _log_path = LOG_DIR / f"{prefix}{time.time_ns()}.log"
+    with _log_path.open("ab") as f:
+        _log_bytes += f.write(line)
 
 
 _LOG_LEVEL_METHODS = {
@@ -139,8 +177,7 @@ def log_line(msg, level="INFO"):
     getattr(logger, method_name)(msg)
     with _log_lock:
         try:
-            with open(get_log_path(), "a", encoding="utf-8") as f:
-                f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} [{level}] {msg}\n")
+            append_log(f"{datetime.now():%Y-%m-%d %H:%M:%S} [{level}] {msg}\n".encode())
         except Exception as e:
             logger.error("Falha ao escrever log: %s", e)
 
@@ -162,32 +199,65 @@ def log_request(client_ip, method, path, status, note="", level="INFO"):
     log_line(f"[{client_ip}] {method} {path} -> {status}{suffix}", level)
 
 
-def cleanup_old_logs():
-    retention_days = CONFIG["logging"]["retention_days"]
-    cutoff = datetime.now().date() - timedelta(days=retention_days)
-    for f in LOG_DIR.glob("ncsi_*.log"):
-        try:
-            date_str = f.name.split("_")[1].split(".")[0]
-            file_date = datetime.strptime(date_str, "%Y-%m-%d").date()
-            if file_date < cutoff:
-                f.unlink()
-                log_line(f"Log antigo removido: {f.name}")
-        except (IndexError, ValueError):
+def prune_logs(reserve=0):
+    # Executado sob _log_lock. Expira o minuto inteiro ao atingir seis horas.
+    global _log_bytes
+    cutoff = datetime.now() - timedelta(hours=6)
+    minute = cutoff.strftime("%Y-%m-%dT%H%M")
+    kept = []
+    for path in LOG_DIR.glob("ncsi_*.log"):
+        if not _LOG_PATTERN.fullmatch(path.name) or path.is_symlink() or not path.is_file():
             continue
+        stamp = path.stem.split("_")[1]
+        if "T" in stamp:
+            if stamp <= minute:
+                path.unlink()
+                continue
+        elif stamp < minute[:10]:
+            path.unlink()
+            continue
+        else:
+            # Arquivos diários da versão 1.3.0 podem cruzar a janela de retenção.
+            threshold = cutoff.strftime("%Y-%m-%d %H:%M:%S").encode()
+            with path.open("rb") as src:
+                remaining = [line for line in src if line[:19] >= threshold]
+            if not remaining:
+                path.unlink()
+                continue
+            if sum(map(len, remaining)) != path.stat().st_size:
+                tmp = path.with_suffix(".tmp")
+                with tmp.open("wb") as dst:
+                    dst.writelines(remaining)
+                tmp.replace(path)
+        info = path.stat()
+        kept.append((info.st_mtime_ns, path, info.st_size))
+    _log_bytes = sum(size for _, _, size in kept)
+    for _, path, size in sorted(kept):
+        if _log_bytes + reserve <= LOG_BUDGET:
+            break
+        path.unlink()
+        _log_bytes -= size
+
+
+def cleanup_old_logs():
+    with _log_lock:
+        try:
+            prune_logs()
         except OSError as exc:
-            log_line(f"Falha ao remover {f.name}: {exc}", "WARN")
+            logger.warning("Falha na limpeza de logs: %s", exc)
 
 
 def cleanup_loop():
     while True:
         cleanup_old_logs()
-        time.sleep(3600)
+        time.sleep(60 - time.time() % 60)
 
 
 def initial_state():
     return dict(available=False, ipv4=False, ipv6=False, last_check=None,
                 targets=[], duration_ms=None, last_success=None,
-                consecutive_failures=0, offline_since=None)
+                consecutive_failures=0, offline_since=None, checked_at=None,
+                pending=[])
 
 
 _internet_state = initial_state()
@@ -210,15 +280,32 @@ def tcp_check(ip, port, timeout_ms):
 def probe(target, timeout):
     ip, port, name, v6 = target
     start = time.monotonic()
-    ok = tcp_check(ip, port, timeout)
+    if "://" in name:
+        url = urlsplit(name)
+        client = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+        conn = client(ip, port, timeout=timeout / 1000)
+        try:
+            conn.request("GET", url.path or "/")
+            with conn.getresponse() as response:
+                ok = 200 <= response.status < 300
+        except (OSError, http.client.HTTPException, ValueError):
+            ok = False
+        finally:
+            conn.close()
+    else:
+        ok = tcp_check(ip, port, timeout)
     elapsed = round((time.monotonic() - start) * 1000, 2)
     return dict(ip=ip, name=name, family="ipv6" if v6 else "ipv4",
                 online=ok, latency_ms=elapsed if ok else None)
 
 
+def max_age(cfg):
+    return 2 * cfg["interval_seconds"] + cfg["timeout_ms"] / 1000
+
+
 def update_internet_status(config):
     cfg = config["internet_check"]
-    targets = [t for t in INTERNET_TARGETS if not t[3] or config["features"]["ipv6"]]
+    targets = [t for t in parse_targets(cfg["targets"]) if not t[3] or config["features"]["ipv6"]]
     start = time.monotonic()
     with ThreadPoolExecutor(max_workers=len(targets)) as pool:
         results = list(pool.map(lambda t: probe(t, cfg["timeout_ms"]), targets))
@@ -236,11 +323,14 @@ def update_internet_status(config):
             return
         state = _internet_state
         failures = 0 if ok else state["consecutive_failures"] + 1
-        # Confirma uma queda em 2s sem atrasar a primeira leitura ou a recuperação.
-        retry = not ok and state["available"] and failures == 1
-        state.update(available=ok or retry, ipv4=family_ok("ipv4"), ipv6=family_ok("ipv6"),
-                     last_check=now, targets=results, duration_ms=duration,
-                     consecutive_failures=failures)
+        readings = dict(available=ok, ipv4=family_ok("ipv4"), ipv6=family_ok("ipv6"))
+        fresh = state["checked_at"] is not None and time.monotonic() - state["checked_at"] < max_age(cfg)
+        pending = [k for k, value in readings.items()
+                   if fresh and not value and state[k] and k not in state["pending"]]
+        retry = bool(pending)
+        state.update({k: value or k in pending for k, value in readings.items()})
+        state.update(last_check=now, targets=results, duration_ms=duration,
+                     consecutive_failures=failures, pending=pending, checked_at=time.monotonic())
         if ok:
             state.update(last_success=now, offline_since=None)
         elif state["offline_since"] is None:
@@ -258,7 +348,15 @@ def internet_snapshot():
         config = CONFIG
     cfg = config["internet_check"]
     enabled = config["features"]["internet_check"]
+    checked = state.pop("checked_at")
+    ttl = max_age(cfg)
+    state["stale"] = enabled and checked is not None and time.monotonic() - checked >= ttl
+    state["max_age_seconds"] = ttl
     since = state.pop("offline_since")
+    if state["stale"]:
+        state.update(available=False, ipv4=False, ipv6=False)
+        if since is None:
+            since = checked + ttl
     state.update(enabled=enabled, check_interval_seconds=cfg["interval_seconds"],
                  require_all_targets=cfg["require_all_targets"],
                  downtime_seconds=int(time.monotonic() - since)
@@ -305,23 +403,40 @@ def internet_check_loop():
         try:
             if update_internet_status(config):
                 delay = 2
+            elif not internet_snapshot()["available"]:
+                delay = 10
         except Exception as e:
             log_line(f"Erro na checagem de internet: {e}", "ERROR")
+            delay = 10
         _recheck.wait(delay)
 
 
 def sensor_loop():
+    sent = {}
+    retry_at = {}
     while True:
-        _publish.wait()
+        _publish.wait(5)
         _publish.clear()
         config = CONFIG
         data = internet_snapshot()
-        if not data["enabled"] or not data["last_check"] or not config["publish_sensors"]:
+        if (not data["enabled"] or not data["last_check"] or not config["publish_sensors"]
+                or not SUPERVISOR_TOKEN):
+            sent.clear()
+            retry_at.clear()
             continue
         for key, suffix in (("available", ""), ("ipv4", "_ipv4"), ("ipv6", "_ipv6")):
             if config is not CONFIG or _publish.is_set():
                 break
             if key == "ipv6" and not config["features"]["ipv6"]:
+                continue
+            if time.monotonic() < retry_at.get(key, 0):
+                continue
+            signature = (data[key], data["stale"])
+            if not suffix:
+                signature += (data["ipv4"], data["ipv6"], tuple(data["pending"]),
+                              tuple((t["name"], t["online"]) for t in data["targets"]))
+            previous, when = sent.get(key, (None, 0))
+            if previous == signature and time.monotonic() - when < 300:
                 continue
             attrs = {"friendly_name": "NCSI Internet" + suffix.replace("_ipv", " IPv"),
                      "device_class": "connectivity"}
@@ -330,7 +445,9 @@ def sensor_loop():
             try:
                 publish_sensor("sensor.ncsi_internet" + suffix,
                                "on" if data[key] else "off", attrs)
+                sent[key] = (signature, time.monotonic())
             except Exception as exc:
+                retry_at[key] = time.monotonic() + 60
                 log_line(f"Falha ao publicar sensor {key}: {exc}", "WARN")
 
 
@@ -431,7 +548,9 @@ class NCSIHandler(BaseHTTPRequestHandler):
             log_request(client_ip, self.command, path, 403, "fora da subnet", level="WARN")
             return
 
-        internet_ok = internet_snapshot()["available"]
+        data = internet_snapshot()
+        family = "ipv6" if ":" in client_ip else "ipv4"
+        internet_ok = not data["enabled"] or (data["available"] and data[family])
 
         if path in ("/connecttest.txt", "/ncsi/connecttest.txt"):
             bump_stat("connecttest")
@@ -499,9 +618,10 @@ def apply_config(new):
         old = CONFIG
         if new == old:
             return
-        if old is None or any(old["features"][k] != new["features"][k]
-                              for k in ("internet_check", "ipv6")) or (
-                old["internet_check"]["require_all_targets"] != new["internet_check"]["require_all_targets"]):
+        if (old is None or any(old["features"][k] != new["features"][k]
+                               for k in ("internet_check", "ipv6"))
+                or any(old["internet_check"][k] != new["internet_check"][k]
+                       for k in ("require_all_targets", "targets"))):
             _internet_state = initial_state()
         CONFIG = new
     _recheck.set()
@@ -509,20 +629,24 @@ def apply_config(new):
 
 def reload_config_loop():
     previous = None
+    warning = None
     while True:
         time.sleep(3)
         try:
             info = OPTIONS_PATH.stat()
             stamp = (info.st_ino, info.st_mtime_ns, info.st_size)
-            if stamp == previous:
+            if stamp == previous and warning is None:
                 continue
             new = load_options()
             previous = stamp
+            warning = None
             if new != CONFIG:
                 apply_config(new)
                 log_line("Configuração recarregada")
         except (OSError, ValueError) as exc:
-            log_line(f"Configuração anterior mantida: {exc}", "WARN")
+            if warning != str(exc):
+                log_line(f"Configuração anterior mantida: {exc}", "WARN")
+                warning = str(exc)
 
 
 class IPv6Server(ThreadingHTTPServer):

@@ -1,4 +1,5 @@
 import copy
+from datetime import datetime
 import http.client
 import json
 import socket
@@ -19,12 +20,21 @@ class ServerTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         n.LOG_DIR = Path(tmp.name)
         n.OPTIONS_PATH = n.LOG_DIR / "options.json"
-        n.OPTIONS_PATH.write_text("{}")
+        self.options = {
+            "features": {"subnet_filter": False, "ipv6": True, "internet_check": True,
+                         "android_check": True},
+            "allowed_subnet": "10.0.0.0/24", "allowed_subnet_v6": "",
+            "internet_check": {"interval_seconds": 60, "timeout_ms": 1500,
+                               "require_all_targets": False},
+            "logging": {"max_size_mb": 1, "retention_days": 3, "verbose_requests": True},
+            "publish_sensors": True,
+        }
+        n.OPTIONS_PATH.write_text(json.dumps(self.options))
         n.CONFIG = None
         n.apply_config(n.load_options())
         n._stats = dict.fromkeys(n._stats, 0)
         n._publish.clear()
-        self.enterContext(patch.object(n, "log_line"))
+        self.log = self.enterContext(patch.object(n, "log_line"))
         self.enterContext(patch.object(n, "SUPERVISOR_TOKEN", "test"))
 
     def serve(self, ipv6=False):
@@ -128,7 +138,8 @@ class ServerTests(unittest.TestCase):
                 with self.assertRaises(StopIteration):
                     n.reload_config_loop()
             self.assertTrue(n.CONFIG["features"]["subnet_filter"])
-        n.OPTIONS_PATH.write_text('{"features":{"internet_check":false}}')
+        self.options["features"]["internet_check"] = False
+        n.OPTIONS_PATH.write_text(json.dumps(self.options))
         n.apply_config(n.load_options())
         self.assertTrue(n.CONFIG["features"]["android_check"])
         self.assertTrue(n.internet_snapshot()["available"])
@@ -156,6 +167,109 @@ class ServerTests(unittest.TestCase):
                 n.sensor_loop()
             self.assertEqual(send.call_count, 3)
             self.assertIn("duration_ms", json.loads(send.call_args_list[0].args[0].data)["attributes"])
+
+    def test_incomplete_and_repeated_warning(self):
+        n.CONFIG["features"]["subnet_filter"] = True
+        for raw in ("{}", '{"features":{}}', '{"features":{"subnet_filter":false}}'):
+            n.OPTIONS_PATH.write_text(raw)
+            self.log.reset_mock()
+            with patch.object(n.time, "sleep", side_effect=[None, None, None, StopIteration]):
+                with self.assertRaises(StopIteration):
+                    n.reload_config_loop()
+            self.assertTrue(n.CONFIG["features"]["subnet_filter"])
+            self.assertEqual(self.log.call_count, 1)
+
+    def test_expiry(self):
+        self.serve()
+        with patch.object(n, "tcp_check", return_value=True):
+            n.update_internet_status(n.CONFIG)
+        n._internet_state["checked_at"] -= 122
+        self.assertTrue(n.internet_snapshot()["stale"])
+        self.request("/connecttest.txt", 503)
+        with patch.object(n, "tcp_check", return_value=False):
+            n.update_internet_status(n.CONFIG)
+        self.request("/connecttest.txt", 503)
+        with patch.object(n, "tcp_check", return_value=True):
+            n.update_internet_status(n.CONFIG)
+        self.request("/connecttest.txt", 200)
+
+    def test_ipv4_failure_only(self):
+        self.serve()
+        with patch.object(n, "tcp_check", side_effect=lambda ip, *_: ":" in ip):
+            n.update_internet_status(n.CONFIG)
+        self.assertTrue(n.internet_snapshot()["available"])
+        self.request("/generate_204", 503)
+        self.request("/ncsi.txt", 503)
+
+    @unittest.skipUnless(socket.has_ipv6, "IPv6 indisponível")
+    def test_ipv6_failure_only(self):
+        self.serve(True)
+        with patch.object(n, "tcp_check", side_effect=lambda ip, *_: ":" not in ip):
+            n.update_internet_status(n.CONFIG)
+        self.assertTrue(n.internet_snapshot()["ipv4"])
+        self.request("/connecttest.txt", 503)
+
+    def test_offline_interval(self):
+        with patch.object(n, "tcp_check", return_value=False), \
+                patch.object(n._recheck, "wait", side_effect=StopIteration) as wait:
+            with self.assertRaises(StopIteration):
+                n.internet_check_loop()
+            wait.assert_called_once_with(10)
+
+    def test_custom_targets(self):
+        self.options["internet_check"]["targets"] = "9.9.9.9, https://[2606:4700:4700::1111]/check"
+        n.OPTIONS_PATH.write_text(json.dumps(self.options))
+        n.apply_config(n.load_options())
+        with patch.object(n, "tcp_check", return_value=False) as tcp, \
+                patch.object(n.http.client, "HTTPSConnection") as client:
+            response = client.return_value.getresponse.return_value.__enter__.return_value
+            response.status = 204
+            n.update_internet_status(n.CONFIG)
+            tcp.assert_called_once_with("9.9.9.9", 443, 1500)
+            self.assertTrue(n.internet_snapshot()["ipv6"])
+            self.assertFalse(n.internet_snapshot()["ipv4"])
+            client.return_value.request.assert_called_once_with("GET", "/check")
+        for raw in ["invalid", "ftp://1.1.1.1", "https://user:pass@1.1.1.1", "1.1.1.1,"]:
+            with self.assertRaises(ValueError):
+                n.parse_targets(raw)
+
+    def test_http_target(self):
+        self.serve()
+        base = "http://127.0.0.1:" + str(self.address[1])
+        for path, expected in [("/redirect", True), ("/unknown", False)]:
+            target = n.parse_targets(base + path)[0]
+            self.assertEqual(n.probe(target, 1000)["online"], expected)
+
+    def test_sensor_deduplication(self):
+        with patch.object(n, "tcp_check", return_value=True):
+            n.update_internet_status(n.CONFIG)
+        with patch.object(n._publish, "wait", side_effect=[True, True, StopIteration]), \
+                patch.object(n, "publish_sensor") as send:
+            with self.assertRaises(StopIteration):
+                n.sensor_loop()
+            self.assertEqual(send.call_count, 3)
+
+    def test_log_window(self):
+        now = datetime(2026, 12, 20, 2, 30, 0)
+        old = n.LOG_DIR / "ncsi_2026-12-19T2030_1.log"
+        fresh = n.LOG_DIR / "ncsi_2026-12-19T2031_1.log"
+        legacy = n.LOG_DIR / "ncsi_2026-12-19_2.log"
+        old.touch()
+        fresh.write_text("ok")
+        legacy.write_text("2026-12-19 20:29:59 old\n2026-12-19 20:31:00 new\n")
+        with patch.object(n, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = now
+            n.cleanup_old_logs()
+        self.assertFalse(old.exists())
+        self.assertTrue(fresh.exists())
+        self.assertEqual(legacy.read_text(), "2026-12-19 20:31:00 new\n")
+
+    def test_budget(self):
+        with patch.object(n, "LOG_BUDGET", 12):
+            n.append_log(b"12345678")
+            n.append_log(b"abcdefgh")
+            self.assertEqual(sum(f.stat().st_size for f in n.LOG_DIR.glob("ncsi_*.log")), 8)
+            self.assertEqual(n._log_path.read_bytes(), b"abcdefgh")
 
     def test_cleanup(self):
         old = n.LOG_DIR / "ncsi_2001-01-01_2.log"

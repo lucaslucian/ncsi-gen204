@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.1 — 2026-12-20
+
+- Retenção de seis horas com limpeza por minuto e teto global de 50 MiB.
+- Configuração incompleta preserva a última configuração válida em execução.
+- Sondas por família, expiração de resultados e nova tentativa em 10 s quando offline.
+- Destinos TCP, HTTP e HTTPS configuráveis e menos publicações repetidas.
+
 ## 1.3.0 — 2026-12-20
 
 - HTTP IPv4 e IPv6, /health local, respostas 405 e contadores corrigidos.

@@ -32,15 +32,15 @@ configuration:
   internet_check.require_all_targets:
     name: "Require all targets"
     description: "If true, ALL enabled targets must respond to consider it online. If false, just one is enough"
+  internet_check.targets:
+    name: "Probe targets"
+    description: "Comma-separated IPs or HTTP/HTTPS URLs with literal IPs. Leave empty for Google and Cloudflare."
   logging:
     name: "Logging settings"
-    description: "Log file rotation and retention"
+    description: "Keep up to 6 hours of logs, capped at 50 MiB total"
   logging.max_size_mb:
     name: "Max log size (MB)"
     description: "Rotate to a new log file once the current one passes this size"
-  logging.retention_days:
-    name: "Log retention (days)"
-    description: "Delete log files older than this many days"
   logging.verbose_requests:
     name: "Verbose request logging"
     description: "true = log every request (current behavior). false = only log 404/403/405/503 and errors/warnings; expected 200/204 responses are not logged"

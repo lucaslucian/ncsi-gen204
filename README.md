@@ -28,6 +28,10 @@ Para o Windows, confira também a [sonda DNS e as opções de IPv6](ncsi_server/
 - `/generate_204` deve retornar **204** sem conteúdo.
 - `/health` mostra o estado da rede, as latências e as requisições.
 
+Os arquivos locais guardam até **6 horas de logs** (50 MiB no total).
+Em **Destinos de teste**, use IPs ou URLs com IP literal para substituir
+os destinos padrão. Configure ao menos um destino por família de IP usada.
+
 O código 503 indica que a conexão ainda não foi confirmada. Em uma rede
 isolada, desligue `features.internet_check` se quiser que as sondas
 indiquem conexão mesmo sem saída para a internet.
