@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0 — 2026-12-20
+
+- HTTP IPv4 e IPv6, /health local, respostas 405 e contadores corrigidos.
+- Com filtro ativo, CIDR vazio bloqueia a família correspondente.
+- Testes paralelos, confirmação de quedas e métricas no /health e no sensor geral.
+- Recarga sem reinício, publicação independente e limpeza horária de logs.
+- Testes automatizados em um único workflow.
+
 ## 1.2.2 — 2026-08-14
 
 - **Melhoria**: a recarga automática de configuração agora é baseada

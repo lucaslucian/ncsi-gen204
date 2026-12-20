@@ -4,7 +4,7 @@ configuration:
     description: "CIDR allowed to receive responses when subnet_filter is enabled (e.g. 10.0.0.0/24)"
   allowed_subnet_v6:
     name: "Allowed IPv6 subnet"
-    description: "CIDR allowed for IPv6 clients when subnet_filter is enabled. Empty = don't filter IPv6"
+    description: "CIDR allowed for IPv6 clients when subnet_filter is enabled. Empty = block external IPv6 clients"
   features:
     name: "Feature toggles"
     description: "Enable or disable individual server features"
@@ -31,7 +31,7 @@ configuration:
     description: "Timeout per connection attempt to each target"
   internet_check.require_all_targets:
     name: "Require all targets"
-    description: "If true, ALL targets of a family (v4/v6) must respond to consider it online. If false, just one is enough"
+    description: "If true, ALL enabled targets must respond to consider it online. If false, just one is enough"
   logging:
     name: "Logging settings"
     description: "Log file rotation and retention"

@@ -12,7 +12,9 @@ Publica sensores no Home Assistant via API do Supervisor:
   sensor.ncsi_internet_ipv6   (on/off)
 """
 
+import ipaddress
 import json
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import os
 import socket
@@ -24,10 +26,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import urllib.request
-import urllib.error
 
 OPTIONS_PATH = Path("/data/options.json")
-ADDON_VERSION = "1.2.2"
+ADDON_VERSION = "1.3.0"
 
 LOG_DIR = Path("/data")
 SUPERVISOR_TOKEN = os.environ.get("SUPERVISOR_TOKEN")
@@ -67,22 +68,38 @@ def load_options():
         "logging": {"max_size_mb": 1, "retention_days": 3, "verbose_requests": True},
         "publish_sensors": True,
     }
-    if OPTIONS_PATH.exists():
-        try:
-            with open(OPTIONS_PATH) as f:
-                user_opts = json.load(f)
-            defaults.update(user_opts)
-        except Exception as e:
-            logging.error("Erro ao ler options.json: %s", e)
+    with OPTIONS_PATH.open(encoding="utf-8") as f:
+        options = json.load(f)
+    if not isinstance(options, dict):
+        raise ValueError("Configuração inválida")
+    limits = {"interval_seconds": (10, 3600), "timeout_ms": (200, 10000),
+              "max_size_mb": (1, 50), "retention_days": (1, 30)}
+    for key, default in defaults.items():
+        value = options.get(key, default)
+        if key == "allowed_subnet_v6" and value is None:
+            value = ""
+        if type(value) is not type(default):
+            raise ValueError(key)
+        if isinstance(default, dict):
+            for field, initial in default.items():
+                item = value.get(field, initial)
+                if type(item) is not type(initial):
+                    raise ValueError(field)
+                if field in limits:
+                    low, high = limits[field]
+                    if not low <= item <= high:
+                        raise ValueError(field)
+                default[field] = item
+        else:
+            defaults[key] = value
+    for key, family in (("allowed_subnet", 4), ("allowed_subnet_v6", 6)):
+        cidr = defaults[key]
+        if cidr and ipaddress.ip_network(cidr, strict=False).version != family:
+            raise ValueError(key)
     return defaults
 
 
-CONFIG = load_options()
-
-# ---------------------------------------------------------------------------
-# Log em arquivo: diario, rotacao por tamanho, retencao de N dias
-# ---------------------------------------------------------------------------
-
+CONFIG = None  # carregada antes de abrir as portas
 logger = logging.getLogger("ncsi")
 logger.setLevel(logging.INFO)
 console_handler = logging.StreamHandler()
@@ -157,20 +174,26 @@ def cleanup_old_logs():
                 log_line(f"Log antigo removido: {f.name}")
         except (IndexError, ValueError):
             continue
+        except OSError as exc:
+            log_line(f"Falha ao remover {f.name}: {exc}", "WARN")
 
 
-# ---------------------------------------------------------------------------
-# Checagem real de internet (cache por internet_check.interval_seconds)
-# ---------------------------------------------------------------------------
+def cleanup_loop():
+    while True:
+        cleanup_old_logs()
+        time.sleep(3600)
 
-_internet_state = {
-    "available": True,
-    "ipv4": True,
-    "ipv6": True,
-    "last_check": None,
-    "detail": [],
-}
+
+def initial_state():
+    return dict(available=False, ipv4=False, ipv6=False, last_check=None,
+                targets=[], duration_ms=None, last_success=None,
+                consecutive_failures=0, offline_since=None)
+
+
+_internet_state = initial_state()
 _internet_lock = threading.Lock()
+_recheck = threading.Event()
+_publish = threading.Event()
 
 
 def tcp_check(ip, port, timeout_ms):
@@ -184,59 +207,66 @@ def tcp_check(ip, port, timeout_ms):
         return False
 
 
-def update_internet_status():
-    cfg = CONFIG["internet_check"]
-    ipv6_enabled = CONFIG["features"]["ipv6"]
+def probe(target, timeout):
+    ip, port, name, v6 = target
+    start = time.monotonic()
+    ok = tcp_check(ip, port, timeout)
+    elapsed = round((time.monotonic() - start) * 1000, 2)
+    return dict(ip=ip, name=name, family="ipv6" if v6 else "ipv4",
+                online=ok, latency_ms=elapsed if ok else None)
 
-    results = []
-    for ip, port, name, is_v6 in INTERNET_TARGETS:
-        if is_v6 and not ipv6_enabled:
-            continue  # features.ipv6=false -> nem testa os alvos IPv6
-        ok = tcp_check(ip, port, cfg["timeout_ms"])
-        results.append({"ip": ip, "name": name, "ok": ok, "is_v6": is_v6})
 
-    v4_results = [r for r in results if not r["is_v6"]]
-    v6_results = [r for r in results if r["is_v6"]]
+def update_internet_status(config):
+    cfg = config["internet_check"]
+    targets = [t for t in INTERNET_TARGETS if not t[3] or config["features"]["ipv6"]]
+    start = time.monotonic()
+    with ThreadPoolExecutor(max_workers=len(targets)) as pool:
+        results = list(pool.map(lambda t: probe(t, cfg["timeout_ms"]), targets))
+    duration = round((time.monotonic() - start) * 1000, 2)
+    combine = all if cfg["require_all_targets"] else any
 
-    if cfg["require_all_targets"]:
-        ipv4_ok = all(r["ok"] for r in v4_results) if v4_results else False
-        ipv6_ok = all(r["ok"] for r in v6_results) if v6_results else False
-        available = all(r["ok"] for r in results)
-    else:
-        ipv4_ok = any(r["ok"] for r in v4_results)
-        ipv6_ok = any(r["ok"] for r in v6_results) if v6_results else False
-        available = ipv4_ok or ipv6_ok
+    def family_ok(family):
+        values = [t["online"] for t in results if t["family"] == family]
+        return bool(values) and combine(values)
 
+    ok = combine(t["online"] for t in results)
+    now = datetime.now().astimezone().isoformat(timespec="seconds")
     with _internet_lock:
-        _internet_state.update(
-            available=available, ipv4=ipv4_ok, ipv6=ipv6_ok,
-            last_check=datetime.now(), detail=results,
-        )
+        if config is not CONFIG:
+            return
+        state = _internet_state
+        failures = 0 if ok else state["consecutive_failures"] + 1
+        # Confirma uma queda em 2s sem atrasar a primeira leitura ou a recuperação.
+        retry = not ok and state["available"] and failures == 1
+        state.update(available=ok or retry, ipv4=family_ok("ipv4"), ipv6=family_ok("ipv6"),
+                     last_check=now, targets=results, duration_ms=duration,
+                     consecutive_failures=failures)
+        if ok:
+            state.update(last_success=now, offline_since=None)
+        elif state["offline_since"] is None:
+            state["offline_since"] = time.monotonic()
+    status = "confirmando queda" if retry else ("ONLINE" if ok else "OFFLINE")
+    log_line(f"Checagem de internet: {status} ({duration} ms)")
+    if config["publish_sensors"] and SUPERVISOR_TOKEN:
+        _publish.set()
+    return retry
 
-    summary = ", ".join(f"{r['name']}={r['ok']}" for r in results)
-    status = "ONLINE" if available else "OFFLINE"
-    log_line(f"Checagem de internet: {status} (v4={ipv4_ok} v6={ipv6_ok}) [{summary}]")
 
-    if CONFIG.get("publish_sensors", True) and SUPERVISOR_TOKEN:
-        publish_sensor("sensor.ncsi_internet", "on" if available else "off",
-                        {"friendly_name": "NCSI Internet", "device_class": "connectivity"})
-        publish_sensor("sensor.ncsi_internet_ipv4", "on" if ipv4_ok else "off",
-                        {"friendly_name": "NCSI Internet IPv4", "device_class": "connectivity"})
-        if ipv6_enabled:
-            publish_sensor("sensor.ncsi_internet_ipv6", "on" if ipv6_ok else "off",
-                            {"friendly_name": "NCSI Internet IPv6", "device_class": "connectivity"})
-
-
-def get_internet_available():
-    if not CONFIG["features"]["internet_check"]:
-        return True, True, True
+def internet_snapshot():
     with _internet_lock:
-        return _internet_state["available"], _internet_state["ipv4"], _internet_state["ipv6"]
+        state = dict(_internet_state)
+        config = CONFIG
+    cfg = config["internet_check"]
+    enabled = config["features"]["internet_check"]
+    since = state.pop("offline_since")
+    state.update(enabled=enabled, check_interval_seconds=cfg["interval_seconds"],
+                 require_all_targets=cfg["require_all_targets"],
+                 downtime_seconds=int(time.monotonic() - since)
+                 if since is not None and not state["available"] else 0)
+    if not enabled:
+        state.update(available=True, ipv4=None, ipv6=None)
+    return state
 
-
-# ---------------------------------------------------------------------------
-# Contadores simples de requisições, para o /health
-# ---------------------------------------------------------------------------
 
 _stats_lock = threading.Lock()
 _stats = {
@@ -245,6 +275,7 @@ _stats = {
     "ncsi": 0,
     "android": 0,
     "health": 0,
+    "redirect": 0,
     "forbidden": 0,
     "not_found": 0,
     "method_not_allowed": 0,
@@ -265,16 +296,43 @@ def get_stats_snapshot():
 
 def internet_check_loop():
     while True:
+        _recheck.clear()
+        config = CONFIG
+        if not config["features"]["internet_check"]:
+            _recheck.wait()
+            continue
+        delay = config["internet_check"]["interval_seconds"]
         try:
-            update_internet_status()
+            if update_internet_status(config):
+                delay = 2
         except Exception as e:
             log_line(f"Erro na checagem de internet: {e}", "ERROR")
-        time.sleep(CONFIG["internet_check"]["interval_seconds"])
+        _recheck.wait(delay)
 
 
-# ---------------------------------------------------------------------------
-# Publicacao de sensores via API do Supervisor
-# ---------------------------------------------------------------------------
+def sensor_loop():
+    while True:
+        _publish.wait()
+        _publish.clear()
+        config = CONFIG
+        data = internet_snapshot()
+        if not data["enabled"] or not data["last_check"] or not config["publish_sensors"]:
+            continue
+        for key, suffix in (("available", ""), ("ipv4", "_ipv4"), ("ipv6", "_ipv6")):
+            if config is not CONFIG or _publish.is_set():
+                break
+            if key == "ipv6" and not config["features"]["ipv6"]:
+                continue
+            attrs = {"friendly_name": "NCSI Internet" + suffix.replace("_ipv", " IPv"),
+                     "device_class": "connectivity"}
+            if not suffix:
+                attrs.update(data, requests=get_stats_snapshot())
+            try:
+                publish_sensor("sensor.ncsi_internet" + suffix,
+                               "on" if data[key] else "off", attrs)
+            except Exception as exc:
+                log_line(f"Falha ao publicar sensor {key}: {exc}", "WARN")
+
 
 def publish_sensor(entity_id, state, attributes):
     if not SUPERVISOR_TOKEN:
@@ -285,30 +343,22 @@ def publish_sensor(entity_id, state, attributes):
         "Authorization": f"Bearer {SUPERVISOR_TOKEN}",
         "Content-Type": "application/json",
     })
-    try:
-        urllib.request.urlopen(req, timeout=5)
-    except urllib.error.URLError as e:
-        log_line(f"Falha ao publicar sensor {entity_id}: {e}", "WARN")
-
-
-# ---------------------------------------------------------------------------
-# Filtro de subnet (IPv4/IPv6 genérico)
-# ---------------------------------------------------------------------------
-
-import ipaddress
+    with urllib.request.urlopen(req, timeout=5):
+        pass
 
 
 def ip_allowed(client_ip: str) -> bool:
-    if not CONFIG["features"]["subnet_filter"]:
+    config = CONFIG
+    if not config["features"]["subnet_filter"]:
         return True
     try:
         addr = ipaddress.ip_address(client_ip)
     except ValueError:
         return False
 
-    cidr = CONFIG["allowed_subnet_v6"] if addr.version == 6 else CONFIG["allowed_subnet"]
+    cidr = config["allowed_subnet_v6"] if addr.version == 6 else config["allowed_subnet"]
     if not cidr:
-        return True  # sem CIDR definido para essa familia -> nao filtra
+        return False
     try:
         return addr in ipaddress.ip_network(cidr, strict=False)
     except ValueError:
@@ -321,20 +371,6 @@ def ip_allowed(client_ip: str) -> bool:
 # ---------------------------------------------------------------------------
 
 def build_health_payload() -> bytes:
-    internet_ok, ipv4_ok, ipv6_ok = get_internet_available()
-
-    with _internet_lock:
-        last_check = _internet_state["last_check"]
-        targets = [
-            {
-                "name": t["name"],
-                "ip": t["ip"],
-                "family": "ipv6" if t["is_v6"] else "ipv4",
-                "online": t["ok"],
-            }
-            for t in _internet_state["detail"]
-        ]
-
     uptime = datetime.now() - START_TIME
     uptime_seconds = int(uptime.total_seconds())
 
@@ -344,16 +380,7 @@ def build_health_payload() -> bytes:
         "timestamp": datetime.now().isoformat(timespec="seconds"),
         "uptime_seconds": uptime_seconds,
         "uptime_human": str(timedelta(seconds=uptime_seconds)),
-        "internet": {
-            "enabled": CONFIG["features"]["internet_check"],
-            "available": internet_ok,
-            "ipv4": ipv4_ok,
-            "ipv6": ipv6_ok,
-            "last_check": last_check.isoformat(timespec="seconds") if last_check else None,
-            "check_interval_seconds": CONFIG["internet_check"]["interval_seconds"],
-            "require_all_targets": CONFIG["internet_check"]["require_all_targets"],
-            "targets": targets,
-        },
+        "internet": internet_snapshot(),
         "features": dict(CONFIG["features"]),
         "requests": get_stats_snapshot(),
     }
@@ -366,7 +393,8 @@ def build_health_payload() -> bytes:
 # ---------------------------------------------------------------------------
 
 class NCSIHandler(BaseHTTPRequestHandler):
-    server_version = "NCSI-Addon/1.0"
+    server_version = f"NCSI-Addon/{ADDON_VERSION}"
+    timeout = 10
     protocol_version = "HTTP/1.1"
 
     def _client_ip(self):
@@ -375,7 +403,12 @@ class NCSIHandler(BaseHTTPRequestHandler):
     def _send(self, body: bytes, status=200, content_type="text/plain"):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
+        if status != 204:
+            self.send_header("Content-Length", str(len(body)))
+        if status == 405:
+            self.send_header("Allow", "GET, HEAD")
+            self.send_header("Connection", "close")
+            self.close_connection = True
         self.send_header("Cache-Control", "no-cache, no-store")
         self.end_headers()
         if body and self.command != "HEAD":
@@ -391,13 +424,14 @@ class NCSIHandler(BaseHTTPRequestHandler):
             log_request(client_ip, self.command, path, 405, level="WARN")
             return
 
-        if not ip_allowed(client_ip):
+        local_health = path == "/health" and ipaddress.ip_address(client_ip).is_loopback
+        if not local_health and not ip_allowed(client_ip):
             bump_stat("forbidden")
             self._send(b"Forbidden", 403)
             log_request(client_ip, self.command, path, 403, "fora da subnet", level="WARN")
             return
 
-        internet_ok, _, _ = get_internet_available()
+        internet_ok = internet_snapshot()["available"]
 
         if path in ("/connecttest.txt", "/ncsi/connecttest.txt"):
             bump_stat("connecttest")
@@ -418,6 +452,7 @@ class NCSIHandler(BaseHTTPRequestHandler):
                 log_request(client_ip, self.command, path, 503, "sem internet", level="WARN")
 
         elif path == "/redirect":
+            bump_stat("redirect")
             self._send(b"", 204)
             log_request(client_ip, self.command, path, 204)
 
@@ -444,126 +479,80 @@ class NCSIHandler(BaseHTTPRequestHandler):
             self._send(b"Not Found", 404)
             log_request(client_ip, self.command, path, 404, level="WARN")
 
-    def do_GET(self):
-        self._handle()
-
-    def do_HEAD(self):
-        self._handle()
+    def __getattr__(self, name):
+        # BaseHTTPRequestHandler procura do_<método> e enviaria 501 por padrão.
+        if name.startswith("do_"):
+            return self._handle
+        raise AttributeError(name)
 
     def log_message(self, fmt, *args):
         pass  # log já é feito manualmente em log_line()
 
 
 # ---------------------------------------------------------------------------
-# Checagem de porta ocupada, antes de tentar subir o servidor
+# Configuração e inicialização
 # ---------------------------------------------------------------------------
 
-def is_port_in_use(port: int, host: str = "127.0.0.1") -> bool:
-    """True se já existe algo escutando nessa porta neste host."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.settimeout(1)
-        return s.connect_ex((host, port)) == 0
-
-
-CONFIG_CHECK_SECONDS = 3  # intervalo do "polling" leve (só um stat(), não reparseia)
+def apply_config(new):
+    global CONFIG, _internet_state
+    with _internet_lock:
+        old = CONFIG
+        if new == old:
+            return
+        if old is None or any(old["features"][k] != new["features"][k]
+                              for k in ("internet_check", "ipv6")) or (
+                old["internet_check"]["require_all_targets"] != new["internet_check"]["require_all_targets"]):
+            _internet_state = initial_state()
+        CONFIG = new
+    _recheck.set()
 
 
 def reload_config_loop():
-    """
-    Observa /data/options.json e recarrega a config só quando o
-    arquivo realmente muda, para que mudanças feitas na aba
-    Configuração do add-on (ex: ligar/desligar
-    logging.verbose_requests) tenham efeito sem precisar reiniciar o
-    add-on manualmente.
-
-    Em vez de reparsear o JSON inteiro em intervalo fixo, checa só o
-    timestamp de modificação do arquivo (uma chamada stat(), quase
-    grátis) a cada CONFIG_CHECK_SECONDS, e só lê/reparseia quando esse
-    timestamp muda de verdade. Isso deixa a detecção rápida (poucos
-    segundos) sem desperdiçar trabalho quando nada mudou.
-    """
-    global CONFIG
-    last_mtime = None
-    try:
-        last_mtime = OPTIONS_PATH.stat().st_mtime
-    except FileNotFoundError:
-        pass
-
+    previous = None
     while True:
-        time.sleep(CONFIG_CHECK_SECONDS)
+        time.sleep(3)
         try:
-            current_mtime = OPTIONS_PATH.stat().st_mtime
-        except FileNotFoundError:
-            continue
+            info = OPTIONS_PATH.stat()
+            stamp = (info.st_ino, info.st_mtime_ns, info.st_size)
+            if stamp == previous:
+                continue
+            new = load_options()
+            previous = stamp
+            if new != CONFIG:
+                apply_config(new)
+                log_line("Configuração recarregada")
+        except (OSError, ValueError) as exc:
+            log_line(f"Configuração anterior mantida: {exc}", "WARN")
 
-        if current_mtime == last_mtime:
-            continue  # arquivo nao mudou, nao vale a pena reparsear
 
-        last_mtime = current_mtime
-        try:
-            new_config = load_options()
-            if new_config != CONFIG:
-                CONFIG = new_config
-                log_line("Configuração recarregada (mudança detectada em options.json)")
-        except Exception as e:
-            log_line(f"Erro ao recarregar config: {e}", "ERROR")
+class IPv6Server(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        super().server_bind()
 
 
 def main():
-    log_line("=== NCSI Add-on iniciado ===")
-    log_line(
-        f"Config: subnet_filter={CONFIG['features']['subnet_filter']} "
-        f"internet_check={CONFIG['features']['internet_check']} "
-        f"android_check={CONFIG['features']['android_check']} "
-        f"ipv6={CONFIG['features']['ipv6']}"
-    )
-
-    cleanup_old_logs()
-
-    # --- Checagem prévia: porta 80 já em uso? -----------------------------
-    if is_port_in_use(80):
-        log_line(
-            "ERRO CRITICO: a porta 80 ja esta em uso por outro processo/add-on "
-            "neste host. O NCSI Server precisa da porta 80 livre, pois o "
-            "Windows sempre sonda nessa porta (nao ha como configurar outra "
-            "no lado do cliente). Pare o servico/add-on que esta usando a "
-            "porta 80 (ex: outro servidor web, proxy, ou add-on como "
-            "'NGINX Proxy Manager') e reinicie este add-on.",
-            "ERROR",
-        )
-        sys.exit(1)
-
-    if CONFIG["features"]["internet_check"]:
-        update_internet_status()
-        threading.Thread(target=internet_check_loop, daemon=True).start()
-
-    threading.Thread(
-        target=lambda: (time.sleep(3600), cleanup_old_logs()),
-        daemon=True,
-    ).start()
-
-    threading.Thread(target=reload_config_loop, daemon=True).start()
-
-    # --- Bind real: mesmo com a checagem acima, uma corrida de outro ------
-    # processo tomando a porta entre o check e o bind ainda e possivel.
-    # Captura o erro aqui tambem para garantir que nunca sobe "quebrado".
     try:
+        apply_config(load_options())
         server = ThreadingHTTPServer(("0.0.0.0", 80), NCSIHandler)
-    except OSError as e:
-        log_line(
-            f"ERRO CRITICO: falha ao iniciar o servidor na porta 80: {e}. "
-            "Verifique se outro processo tomou a porta nesse instante e "
-            "reinicie o add-on.",
-            "ERROR",
-        )
-        sys.exit(1)
-
-    log_line("Servidor NCSI escutando em 0.0.0.0:80")
+    except (OSError, ValueError) as exc:
+        sys.exit(f"Erro na configuração ou na abertura da porta 80: {exc}")
     try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        log_line("Encerrando servidor...")
-        server.shutdown()
+        ipv6 = IPv6Server(("::", 80), NCSIHandler)
+    except OSError as exc:
+        log_line(f"HTTP IPv6 indisponível: {exc}", "WARN")
+    else:
+        threading.Thread(target=ipv6.serve_forever, daemon=True).start()
+    for task in (cleanup_loop, sensor_loop, internet_check_loop, reload_config_loop):
+        threading.Thread(target=task, daemon=True).start()
+    log_line(f"NCSI {ADDON_VERSION} escutando na porta 80")
+    with server:
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ configuration:
     description: "CIDR permitido para receber respostas quando subnet_filter está ativo (ex: 10.0.0.0/24)"
   allowed_subnet_v6:
     name: "Subnet IPv6 permitida"
-    description: "CIDR permitido para clientes IPv6 quando subnet_filter está ativo. Vazio = não filtra IPv6"
+    description: "CIDR permitido para clientes IPv6 quando subnet_filter está ativo. Vazio = bloqueia clientes IPv6 externos"
   features:
     name: "Funções (liga/desliga)"
     description: "Habilita ou desabilita funções individuais do servidor"
@@ -31,7 +31,7 @@ configuration:
     description: "Timeout por tentativa de conexão a cada alvo"
   internet_check.require_all_targets:
     name: "Exigir todos os alvos"
-    description: "Se true, TODOS os alvos de uma família (v4/v6) precisam responder para considerar online. Se false, um já basta"
+    description: "Se true, TODOS os alvos habilitados precisam responder para considerar online. Se false, um já basta"
   logging:
     name: "Configurações de log"
     description: "Rotação e retenção do arquivo de log"

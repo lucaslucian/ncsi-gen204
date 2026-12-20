@@ -1,47 +1,63 @@
-name: Build de teste (multi-arch)
-
-# Builda a imagem para cada arquitetura suportada, sem publicar em
-# lugar nenhum. Serve so para garantir que o Dockerfile nao quebra em
-# aarch64/armv7 antes de alguem com Raspberry Pi tentar instalar.
+name: Validar NCSI
 on:
   push:
     branches: [main]
+    paths:
+      - 'ncsi_server/**'
+      - '!ncsi_server/**/*.md'
+      - 'tests/**'
+      - 'repository.yaml'
+      - '.github/workflows/**'
   pull_request:
     branches: [main]
+    paths:
+      - 'ncsi_server/**'
+      - '!ncsi_server/**/*.md'
+      - 'tests/**'
+      - 'repository.yaml'
+      - '.github/workflows/**'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ncsi-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build:
-    name: Build ${{ matrix.arch }}
+  validar:
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [amd64, aarch64]
-        include:
-          - arch: amd64
-            platform: linux/amd64
-            base_image: ghcr.io/home-assistant/amd64-base:3.19
-          - arch: aarch64
-            platform: linux/arm64
-            base_image: ghcr.io/home-assistant/aarch64-base:3.19
-
+    timeout-minutes: 10
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup QEMU (emula outras arquiteturas no runner amd64)
-        uses: docker/setup-qemu-action@v3
-
-      - name: Setup Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Build (sem push)
-        uses: docker/build-push-action@v6
+      - uses: actions/checkout@v4
         with:
-          context: ./ncsi_server
-          platforms: ${{ matrix.platform }}
-          push: false
-          build-args: |
-            BUILD_FROM=${{ matrix.base_image }}
-          tags: ncsi_server:test-${{ matrix.arch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Testes do servidor
+        run: python3 -m unittest discover -s tests -v
+      - name: Validar configuração do add-on
+        uses: frenck/action-addon-linter@v2
+        with:
+          path: ./ncsi_server
+      - name: Verificar alterações na imagem
+        id: image
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -z "$BASE" ] || ! git diff --quiet "$BASE" HEAD -- ncsi_server/Dockerfile ncsi_server/build.yaml .github/workflows/build.yaml; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: docker/setup-qemu-action@v3
+        if: steps.image.outputs.build == 'true'
+        with:
+          platforms: arm64
+      - name: Testar imagens amd64 e aarch64
+        if: steps.image.outputs.build == 'true'
+        run: |
+          for arch in amd64 aarch64; do
+            platform=linux/amd64
+            if [ "$arch" = aarch64 ]; then platform=linux/arm64; fi
+            base=$(yq -r ".build_from.$arch" ncsi_server/build.yaml)
+            docker build --platform "$platform" --build-arg "BUILD_FROM=$base" ./ncsi_server
+          done
