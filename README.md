@@ -25,18 +25,34 @@ https://github.com/lucaslucian/ncsi-gen204
 
 </details>
 
-## DNS da rede
+## Redirecionamentos DNS
 
-Crie registros locais apontando somente os domínios necessários para o IP do Home Assistant.
+Ative as sondas desejadas em **Configuração**. No DNS da rede, crie registros **A** para o IPv4 do Home Assistant e, se o IPv6 estiver operacional, **AAAA** para o IPv6 dele. Use apenas os nomes exatos da tabela, sem curingas.
 
-| Plataforma | Domínios |
-|---|---|
-| Windows | `www.msftconnecttest.com` |
-| Android e ChromeOS | `connectivitycheck.gstatic.com`, `connectivitycheck.android.com` |
+| Plataforma | Domínio | Destino |
+|---|---|---|
+| Windows | `www.msftconnecttest.com` | IPv4 do HA |
+| Windows IPv6 | `ipv6.msftconnecttest.com` | IPv6 do HA |
+| Windows legado | `www.msftncsi.com` | IPv4 do HA |
+| Android e ChromeOS | `connectivitycheck.gstatic.com` | IP do HA |
+| Android | `connectivitycheck.android.com` | IP do HA |
+| Apple | `captive.apple.com` | IP do HA |
+| Ubuntu | `connectivity-check.ubuntu.com` | IP do HA |
+| Debian | `network-test.debian.org` | IP do HA |
+| Arch Linux | `ping.archlinux.org` | IP do HA |
+| Firefox | `firefox-portal-detection.com` | IP do HA |
+| Firefox legado | `detectportal.firefox.com` | IP do HA |
 
-Para Windows, confira também a [sonda DNS](ncsi_server/DOCS.md#configurando-os-clientes). Para Apple, Linux e Firefox, consulte a [tabela de sondas](ncsi_server/DOCS.md#sondas-http) antes de alterar o DNS.
+**Windows — sonda DNS.** Se `dns.msftncsi.com` já resolve corretamente, mantenha a resposta original. Se precisar criar registros locais, o Windows com configuração padrão espera `131.107.255.255` (A) e `fd3e:4f5a:5b81::1` (AAAA). Só aponte esse nome para o HA se também ajustar o valor esperado nos clientes.
 
-O servidor atende **HTTP na porta 80**. Validações HTTPS e DNS privado podem impedir a detecção local. Mantenha o serviço restrito à rede interna.
+**Linux — configuração direta.** No NetworkManager, configure a URI no cliente e substitua `IP_DO_HA` pelo endereço do servidor. Evite redirecionar `fedoraproject.org` inteiro, pois isso afeta o site da distribuição.
+
+| Sonda | URI | Resposta esperada |
+|---|---|---|
+| NetworkManager | `http://IP_DO_HA/networkmanager` | `NetworkManager is online` |
+| Fedora | `http://IP_DO_HA/static/hotspot.txt` | `OK` |
+
+O servidor atende **HTTP na porta 80**. O DNS também afeta conexões HTTPS, que podem falhar por certificado. Teste primeiro em um cliente e mantenha o serviço restrito à rede interna.
 
 ## Verificação
 
