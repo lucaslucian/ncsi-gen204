@@ -1,5 +1,5 @@
 name: "NCSI Server"
-version: "1.4.0"
+version: "1.4.1"
 slug: "ncsi_server"
 description: "Sondas HTTP locais para Windows, Android, ChromeOS, Apple, Linux e Firefox"
 url: "https://github.com/lucaslucian/ncsi-gen204/tree/main/ncsi_server"

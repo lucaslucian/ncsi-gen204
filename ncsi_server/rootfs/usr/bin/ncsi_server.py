@@ -30,7 +30,7 @@ from pathlib import Path
 import urllib.request
 
 OPTIONS_PATH = Path("/data/options.json")
-ADDON_VERSION = "1.4.0"
+ADDON_VERSION = "1.4.1"
 
 LOG_DIR = Path("/data")
 SUPERVISOR_TOKEN = os.environ.get("SUPERVISOR_TOKEN")
@@ -108,7 +108,9 @@ def match_probe(host, path, agent):
 
 
 def probe_enabled(probe, features):
-    if probe in ("android", "google_shared"):
+    if probe == "google_shared":
+        return features["android_check"] or features["chromeos"]
+    if probe == "android":
         return features["android_check"]
     if probe in ("connecttest", "redirect"):
         return features["windows"]
@@ -195,9 +197,10 @@ def load_options():
         cidr = defaults[key]
         if cidr and ipaddress.ip_network(cidr, strict=False).version != family:
             raise ValueError(key)
-    targets = parse_targets(defaults["internet_check"]["targets"])
-    if not defaults["features"]["ipv6"] and all(t[3] for t in targets):
-        raise ValueError("Nenhum destino IPv4 habilitado")
+    if defaults["features"]["internet_check"]:
+        targets = parse_targets(defaults["internet_check"]["targets"])
+        if not defaults["features"]["ipv6"] and all(t[3] for t in targets):
+            raise ValueError("Nenhum destino IPv4 habilitado")
     return defaults
 
 
@@ -325,7 +328,7 @@ def initial_state():
     return dict(available=False, ipv4=False, ipv6=False, last_check=None,
                 targets=[], duration_ms=None, last_success=None,
                 consecutive_failures=0, offline_since=None, checked_at=None,
-                pending=[])
+                valid_for=None, pending=[])
 
 
 _internet_state = initial_state()
@@ -345,6 +348,20 @@ def tcp_check(ip, port, timeout_ms):
         return False
 
 
+def http_probe_ok(response, path):
+    # Uma página de login pode substituir a resposta esperada por um HTML 200.
+    if path.rstrip("/").endswith(("/generate_204", "/gen_204")):
+        return response.status == 204
+    if not 200 <= response.status < 300:
+        return False
+    if response.status == 204:
+        return True
+    if response.headers.get_content_type() in ("text/html", "application/xhtml+xml"):
+        return False
+    prefix = response.read1(512).lstrip().lower()
+    return not prefix.startswith((b"<!doctype html", b"<html", b"<head", b"<body", b"<form"))
+
+
 def probe(target, timeout):
     ip, port, name, v6 = target
     start = time.monotonic()
@@ -355,7 +372,7 @@ def probe(target, timeout):
         try:
             conn.request("GET", url.path or "/")
             with conn.getresponse() as response:
-                ok = 200 <= response.status < 300
+                ok = http_probe_ok(response, url.path)
         except (OSError, http.client.HTTPException, ValueError):
             ok = False
         finally:
@@ -369,6 +386,11 @@ def probe(target, timeout):
 
 def max_age(cfg):
     return 2 * cfg["interval_seconds"] + cfg["timeout_ms"] / 1000
+
+
+def check_options(config):
+    return (config["features"]["internet_check"], config["features"]["ipv6"],
+            config["internet_check"])
 
 
 def update_internet_status(config):
@@ -387,25 +409,29 @@ def update_internet_status(config):
     ok = combine(t["online"] for t in results)
     now = datetime.now().astimezone().isoformat(timespec="seconds")
     with _internet_lock:
-        if config is not CONFIG:
+        if check_options(config) != check_options(CONFIG):
             return
         state = _internet_state
         failures = 0 if ok else state["consecutive_failures"] + 1
         readings = dict(available=ok, ipv4=family_ok("ipv4"), ipv6=family_ok("ipv6"))
-        fresh = state["checked_at"] is not None and time.monotonic() - state["checked_at"] < max_age(cfg)
+        tick = time.monotonic()
+        expiry = (state["checked_at"] + state["valid_for"]
+                  if state["checked_at"] is not None else None)
+        fresh = expiry is not None and tick < expiry
         pending = [k for k, value in readings.items()
                    if fresh and not value and state[k] and k not in state["pending"]]
         retry = bool(pending)
         state.update({k: value or k in pending for k, value in readings.items()})
         state.update(last_check=now, targets=results, duration_ms=duration,
-                     consecutive_failures=failures, pending=pending, checked_at=time.monotonic())
+                     consecutive_failures=failures, pending=pending, checked_at=tick,
+                     valid_for=max_age(cfg))
         if ok:
             state.update(last_success=now, offline_since=None)
         elif state["offline_since"] is None:
-            state["offline_since"] = time.monotonic()
+            state["offline_since"] = expiry if expiry is not None and not fresh else tick
     status = "confirmando queda" if retry else ("ONLINE" if ok else "OFFLINE")
     log_line(f"Checagem de internet: {status} ({duration} ms)")
-    if config["publish_sensors"] and SUPERVISOR_TOKEN:
+    if CONFIG["publish_sensors"] and SUPERVISOR_TOKEN:
         _publish.set()
     return retry
 
@@ -417,7 +443,7 @@ def internet_snapshot():
     cfg = config["internet_check"]
     enabled = config["features"]["internet_check"]
     checked = state.pop("checked_at")
-    ttl = max_age(cfg)
+    ttl = state.pop("valid_for") or max_age(cfg)
     state["stale"] = enabled and checked is not None and time.monotonic() - checked >= ttl
     state["max_age_seconds"] = ttl
     since = state.pop("offline_since")
@@ -478,6 +504,15 @@ def internet_check_loop():
         if not config["features"]["internet_check"]:
             _recheck.wait()
             continue
+        # Alterar o intervalo durante uma confirmação não encurta os 2 s.
+        with _internet_lock:
+            if _internet_state["pending"]:
+                remaining = _internet_state["checked_at"] + 2 - time.monotonic()
+            else:
+                remaining = 0
+        if remaining > 0:
+            _recheck.wait(remaining)
+            continue
         delay = config["internet_check"]["interval_seconds"]
         try:
             if update_internet_status(config):
@@ -490,41 +525,67 @@ def internet_check_loop():
         _recheck.wait(delay)
 
 
+def remember_sensors(path, sent):
+    # Grava apenas os nomes quando muda o conjunto de sensores publicados.
+    try:
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text("\n".join(sorted(sent)), encoding="utf-8")
+        tmp.replace(path)
+    except OSError as exc:
+        log_line(f"Falha ao salvar lista de sensores: {exc}", "WARN")
+
+
 def sensor_loop():
-    sent = {}
+    path = OPTIONS_PATH.with_name("ncsi_sensors.txt")
+    try:
+        sent = {key: (None, 0) for key in path.read_text(encoding="utf-8").splitlines()}
+    except FileNotFoundError:
+        sent = {}
+    except (OSError, UnicodeError) as exc:
+        log_line(f"Falha ao ler lista de sensores: {exc}", "WARN")
+        sent = {}
     retry_at = {}
     while True:
         _publish.wait(5)
         _publish.clear()
         config = CONFIG
         data = internet_snapshot()
-        if (not data["enabled"] or not data["last_check"] or not config["publish_sensors"]
-                or not SUPERVISOR_TOKEN):
-            sent.clear()
-            retry_at.clear()
+        if not SUPERVISOR_TOKEN:
             continue
+        active = data["enabled"] and config["publish_sensors"]
         for key, suffix in (("available", ""), ("ipv4", "_ipv4"), ("ipv6", "_ipv6")):
             if config is not CONFIG or _publish.is_set():
                 break
-            if key == "ipv6" and not config["features"]["ipv6"]:
+            enabled = active and (key != "ipv6" or config["features"]["ipv6"])
+            if not enabled and key not in sent:
+                continue
+            if enabled and not data["last_check"]:
                 continue
             if time.monotonic() < retry_at.get(key, 0):
                 continue
-            signature = (data[key], data["stale"])
-            if not suffix:
-                signature += (data["ipv4"], data["ipv6"], tuple(data["pending"]),
-                              tuple((t["name"], t["online"]) for t in data["targets"]))
-            previous, when = sent.get(key, (None, 0))
-            if previous == signature and time.monotonic() - when < 300:
-                continue
+            entity = "sensor.ncsi_internet" + suffix
             attrs = {"friendly_name": "NCSI Internet" + suffix.replace("_ipv", " IPv"),
                      "device_class": "connectivity"}
-            if not suffix:
-                attrs.update(data, requests=get_stats_snapshot())
             try:
-                publish_sensor("sensor.ncsi_internet" + suffix,
-                               "on" if data[key] else "off", attrs)
+                if not enabled:
+                    publish_sensor(entity, "unavailable", attrs)
+                    sent.pop(key)
+                    remember_sensors(path, sent)
+                    retry_at.pop(key, None)
+                    continue
+                signature = (data[key], data["stale"])
+                if not suffix:
+                    signature += (data["ipv4"], data["ipv6"], tuple(data["pending"]),
+                                  tuple((t["name"], t["online"]) for t in data["targets"]))
+                previous, when = sent.get(key, (None, 0))
+                if previous == signature and time.monotonic() - when < 300:
+                    continue
+                if not suffix:
+                    attrs.update(data, requests=get_stats_snapshot())
+                publish_sensor(entity, "on" if data[key] else "off", attrs)
                 sent[key] = (signature, time.monotonic())
+                if previous is None:
+                    remember_sensors(path, sent)
             except Exception as exc:
                 retry_at[key] = time.monotonic() + 60
                 log_line(f"Falha ao publicar sensor {key}: {exc}", "WARN")
@@ -650,6 +711,11 @@ class NCSIHandler(BaseHTTPRequestHandler):
         if probe == "firefox_connectivity" and query in ("ipv4", "ipv6"):
             family = query
         if probe != "redirect" and data["enabled"] and not (data["available"] and data[family]):
+            # O Firefox avalia o transporte de success.txt, inclusive em HTTP 503.
+            if probe == "firefox_connectivity":
+                self.close_connection = True
+                log_request(client_ip, self.command, path, "offline", probe, level="WARN")
+                return
             self._send(NO_INTERNET_BODY, 503)
             log_request(client_ip, self.command, path, 503, probe, level="WARN")
             return
@@ -685,8 +751,17 @@ def apply_config(new):
                 or any(old["internet_check"][k] != new["internet_check"][k]
                        for k in ("require_all_targets", "targets"))):
             _internet_state = initial_state()
+        elif _internet_state["valid_for"] is not None:
+            # Um intervalo maior só pode prolongar a validade da próxima leitura.
+            _internet_state["valid_for"] = min(_internet_state["valid_for"],
+                                               max_age(new["internet_check"]))
         CONFIG = new
-    _recheck.set()
+    if old is None or check_options(old) != check_options(new):
+        _recheck.set()
+    if (old is None or old["publish_sensors"] != new["publish_sensors"]
+            or old["features"]["internet_check"] != new["features"]["internet_check"]
+            or old["features"]["ipv6"] != new["features"]["ipv6"]):
+        _publish.set()
 
 
 def reload_config_loop():

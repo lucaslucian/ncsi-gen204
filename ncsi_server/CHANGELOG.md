@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.1 — 2026-12-20
+
+- Preserva o prazo das leituras, a duração da indisponibilidade e a espera de confirmação de queda ao recarregar opções.
+- Marca sensores desativados como indisponíveis e ignora destinos de teste enquanto a checagem estiver desligada.
+- Atende sondas compartilhadas quando apenas ChromeOS está ativo e sinaliza falhas de transporte em `/success.txt` do Firefox.
+- Rejeita páginas HTML nos testes HTTP e HTTPS e exige 204 nos caminhos `/generate_204` e `/gen_204`.
+
 ## 1.4.0 — 2026-12-20
 
 - Sondas HTTP opcionais para Apple, NetworkManager, Ubuntu, Debian, Fedora, Arch Linux e Firefox.

@@ -144,10 +144,13 @@ class ServerTests(unittest.TestCase):
             n.update_internet_status(n.CONFIG)
         self.request("/generate_204", 204, host=host)
         self.assertEqual(self.request("/success.txt?ipv4", 200, host=host), b"success")
-        self.request("/success.txt?ipv6", 503, host=host)
+        with self.assertRaises(http.client.RemoteDisconnected):
+            self.request("/success.txt?ipv6", 503, host=host)
+        n.CONFIG["features"]["internet_check"] = False
+        self.assertEqual(self.request("/success.txt?ipv6", 200, host=host), b"success")
         self.assertEqual(self.request("/canonical.html", 200, host="detectportal.firefox.com"),
                          b'<meta http-equiv="refresh" content="0;url=https://support.mozilla.org/kb/captive-portal"/>')
-        self.assertEqual(n.get_stats_snapshot()["firefox_connectivity"], 2)
+        self.assertEqual(n.get_stats_snapshot()["firefox_connectivity"], 3)
         self.request("/generate_204", 404, host="connectivitycheck.android.com")
 
     def test_shared_google_probe(self):
@@ -163,8 +166,11 @@ class ServerTests(unittest.TestCase):
         self.request(path, 404, host=host, agent="CrOS x86_64")
         self.request(path, 204, host=host, agent="Android")
         n.CONFIG["features"].update(android_check=False, chromeos=True)
-        self.request(path, 404, host=host)
+        self.request(path, 204, host=host)
+        self.request(path, 404, host=host, agent="Android")
         self.request(path, 204, host=host, agent="ChromeOS")
+        n.CONFIG["features"]["chromeos"] = False
+        self.request(path, 404, host=host)
 
     def test_filter(self):
         self.serve()
@@ -340,6 +346,131 @@ class ServerTests(unittest.TestCase):
             with self.assertRaises(StopIteration):
                 n.sensor_loop()
             self.assertEqual(send.call_count, 3)
+
+    def test_expired_result_cannot_be_extended(self):
+        with patch.object(n.time, "monotonic", return_value=100), \
+                patch.object(n, "tcp_check", return_value=True):
+            n.update_internet_status(n.CONFIG)
+        with patch.object(n.time, "monotonic", return_value=250):
+            self.assertTrue(n.internet_snapshot()["stale"])
+            new = copy.deepcopy(n.CONFIG)
+            new["internet_check"]["interval_seconds"] = 600
+            n.apply_config(new)
+            data = n.internet_snapshot()
+            self.assertTrue(data["stale"])
+            self.assertFalse(data["available"])
+            self.assertEqual(data["max_age_seconds"], 121.5)
+            with patch.object(n, "tcp_check", return_value=True):
+                n.update_internet_status(n.CONFIG)
+            self.assertEqual(n.internet_snapshot()["max_age_seconds"], 1201.5)
+
+    def test_downtime_survives_expiry(self):
+        with patch.object(n.time, "monotonic", return_value=100), \
+                patch.object(n, "tcp_check", return_value=True):
+            n.update_internet_status(n.CONFIG)
+        with patch.object(n.time, "monotonic", return_value=340), \
+                patch.object(n, "tcp_check", return_value=False):
+            self.assertEqual(n.internet_snapshot()["downtime_seconds"], 118)
+            n.update_internet_status(n.CONFIG)
+            self.assertEqual(n.internet_snapshot()["downtime_seconds"], 118)
+
+    def test_reload_preserves_confirmation_deadline(self):
+        n._recheck.clear()
+        with patch.object(n.time, "monotonic", return_value=100), \
+                patch.object(n, "tcp_check", return_value=True) as check:
+            n.update_internet_status(n.CONFIG)
+            check.return_value = False
+            self.assertTrue(n.update_internet_status(n.CONFIG))
+        new = copy.deepcopy(n.CONFIG)
+        new["logging"]["verbose_requests"] = False
+        n.apply_config(new)
+        self.assertFalse(n._recheck.is_set())
+        new = copy.deepcopy(n.CONFIG)
+        new["internet_check"]["interval_seconds"] = 120
+        n.apply_config(new)
+        with patch.object(n.time, "monotonic", return_value=100.5), \
+                patch.object(n._recheck, "wait", side_effect=StopIteration) as wait, \
+                patch.object(n, "tcp_check") as check:
+            with self.assertRaises(StopIteration):
+                n.internet_check_loop()
+            wait.assert_called_once_with(1.5)
+            check.assert_not_called()
+
+    def test_disabled_check_skips_target_validation(self):
+        self.options["features"].update(internet_check=False, ipv6=False)
+        self.options["internet_check"]["targets"] = "2001:db8::1"
+        n.OPTIONS_PATH.write_text(json.dumps(self.options))
+        n.apply_config(n.load_options())
+        self.assertTrue(n.internet_snapshot()["available"])
+        self.options["features"]["internet_check"] = True
+        n.OPTIONS_PATH.write_text(json.dumps(self.options))
+        with self.assertRaises(ValueError):
+            n.load_options()
+
+    def test_sensor_deactivation(self):
+        for option in ("ipv6", "internet_check", "publish_sensors"):
+            with self.subTest(option=option), patch.object(n, "tcp_check", return_value=True):
+                n.apply_config(n.load_options())
+                n.update_internet_status(n.CONFIG)
+                steps = iter(("initial", "disable", "repeat", "enable"))
+
+                def wake(_):
+                    step = next(steps)
+                    if step in ("disable", "enable"):
+                        cfg = copy.deepcopy(n.CONFIG)
+                        block = cfg if option == "publish_sensors" else cfg["features"]
+                        block[option] = step == "enable"
+                        n.apply_config(cfg)
+                        if step == "enable":
+                            n.update_internet_status(n.CONFIG)
+
+                with patch.object(n._publish, "wait", side_effect=wake), \
+                        patch.object(n, "publish_sensor") as send:
+                    with self.assertRaises(StopIteration):
+                        n.sensor_loop()
+                events = [c.args[:2] for c in send.call_args_list]
+                inactive = [name for name, status in events if status == "unavailable"]
+                self.assertEqual(len(inactive), 1 if option == "ipv6" else 3)
+                self.assertIn("sensor.ncsi_internet_ipv6", inactive)
+                for name in inactive:
+                    self.assertEqual([s for k, s in events if k == name], ["on", "unavailable", "on"])
+
+    def test_sensor_cleanup_after_restart(self):
+        with patch.object(n, "tcp_check", return_value=True):
+            n.update_internet_status(n.CONFIG)
+        with patch.object(n._publish, "wait", side_effect=[True, StopIteration]), \
+                patch.object(n, "publish_sensor"):
+            with self.assertRaises(StopIteration):
+                n.sensor_loop()
+        cfg = copy.deepcopy(n.CONFIG)
+        cfg["publish_sensors"] = False
+        n.apply_config(cfg)
+        for expected in (3, 0):
+            with patch.object(n._publish, "wait", side_effect=[True, StopIteration]), \
+                    patch.object(n, "publish_sensor") as send:
+                with self.assertRaises(StopIteration):
+                    n.sensor_loop()
+                self.assertEqual(send.call_count, expected)
+                self.assertTrue(all(c.args[1] == "unavailable" for c in send.call_args_list))
+
+    def test_portal_page_is_not_connectivity(self):
+        from email.message import Message
+        with patch.object(n.http.client, "HTTPConnection") as client:
+            response = client.return_value.getresponse.return_value.__enter__.return_value
+            for path, status, mime, body, ok in [
+                ("/generate_204", 200, "text/plain", b"welcome", False),
+                ("/gen_204", 204, "text/plain", b"", True),
+                ("/check", 200, "text/html", b"Login", False),
+                ("/check", 200, "text/plain", b"  <!DOCTYPE html>", False),
+                ("/check", 200, "text/plain", b"online", True),
+                ("/check", 302, "text/plain", b"", False),
+            ]:
+                response.status = status
+                response.headers = Message()
+                response.headers["Content-Type"] = mime
+                response.read1.return_value = body
+                target = n.parse_targets("http://192.0.2.10" + path)[0]
+                self.assertEqual(n.probe(target, 500)["online"], ok)
 
     def test_log_window(self):
         now = datetime(2026, 12, 20, 2, 30, 0)

@@ -35,8 +35,15 @@ a opção Windows está ativa.
 
 **Android e ChromeOS.** No domínio compartilhado, o servidor usa o
 `User-Agent` para reconhecer ChromeOS e Android. Sem identificação,
-o contador é `google_shared` e vale a opção `android_check`.
+o contador é `google_shared`. Essas solicitações recebem resposta se
+`android_check` ou `chromeos` estiver ativo. Para bloquear as duas
+plataformas no domínio compartilhado, desligue ambas as opções.
 Esses contadores representam requisições, não dispositivos únicos.
+
+**Firefox.** Quando a família consultada está offline, o servidor encerra
+a conexão de `/success.txt` sem enviar uma resposta HTTP. O Firefox usa
+o resultado do transporte nessa verificação. As consultas de portal
+cativo continuam recebendo 503 em caso de queda.
 
 **Linux.** As respostas de sucesso incluem `X-NetworkManager-Status: online`.
 O endereço consultado depende da distribuição e da configuração do cliente.
@@ -95,7 +102,10 @@ Destinos TCP padrão na porta 443: `8.8.8.8`, `8.8.4.4`, `1.1.1.1`,
 
 Para substituir os padrões, preencha **Destinos de teste**. Um IP simples
 testa TCP na porta 443. Uma URL faz GET e exige HTTP 2xx sem seguir
-redirecionamentos. HTTPS valida o certificado para o IP. Use IPs literais,
+redirecionamentos. Os caminhos terminados em `/generate_204` ou `/gen_204`
+exigem 204. Nos demais, o servidor rejeita conteúdo identificado como HTML
+ou XHTML para reduzir falsos positivos de portais cativos. Use um destino
+de teste que retorne texto simples ou 204. HTTPS valida o certificado para o IP. Use IPs literais,
 sem credenciais, parâmetros ou fragmentos. O caminho fica visível no /health.
 Exemplo de formato com endereços de documentação que devem ser substituídos:
 
@@ -127,7 +137,7 @@ A retenção do console do Home Assistant é independente.
   mantém a configuração anterior. Na primeira partida, erros de leitura
   ou validação impedem o início. Avisos idênticos de configuração são agrupados.
 - Os destinos são testados em paralelo. Antes do primeiro resultado,
-  as sondas retornam 503. Uma primeira leitura negativa indica offline.
+  as sondas retornam 503, com a exceção do Firefox descrita acima. Uma primeira leitura negativa indica offline.
   Após ficar online, uma falha geral ou de uma família dispara nova leitura em 2 segundos.
   A segunda falha confirma a queda. Um sucesso recupera o estado imediatamente.
   Após uma queda geral, o intervalo passa a 10 segundos até a recuperação.
@@ -136,8 +146,9 @@ A retenção do console do Home Assistant é independente.
   remova os registros AAAA das sondas ou configure um alvo IPv6.
 - Se a checagem parar de produzir resultados, o estado expira após dois
   intervalos mais o timeout (121,5 s por padrão). O /health indica
-  `stale: true` e as sondas respondem 503 até a próxima leitura válida.
-- Desligar features.internet_check interrompe novos ciclos e publicações.
+  `stale: true` e as sondas indicam falha até a próxima leitura válida.
+  Aumentar o intervalo só prolonga a validade de leituras futuras.
+- Desligar features.internet_check interrompe novos ciclos e medições.
   Testes em andamento podem terminar. As sondas passam a indicar sucesso
   e os estados por família ficam nulos no JSON. Religar dispara nova leitura.
 
@@ -198,7 +209,12 @@ variar em aparelhos que também exigem validação HTTPS ou usam DNS privado.
 Com publish_sensors e features.internet_check ativos, o servidor publica
 `sensor.ncsi_internet`, `sensor.ncsi_internet_ipv4` e, se habilitado,
 `sensor.ncsi_internet_ipv6`. A publicação ocorre em segundo plano.
-Ao desativar, o último estado pode continuar visível sem atualizações.
+Ao desligar a publicação ou a checagem, o servidor envia `unavailable`
+aos sensores publicados. Ao desligar apenas IPv6, o aviso afeta somente
+o sensor IPv6. O arquivo `/data/ncsi_sensors.txt` guarda as chaves dos sensores
+publicados a partir da versão 1.4.1, para concluir essa atualização mesmo
+após um reinício. Se o Home Assistant estiver inacessível, o servidor tenta
+novamente após 60 segundos.
 
 O bloco `internet` de /health e os atributos do sensor geral incluem
 `targets[].latency_ms` (nulo em falhas), `duration_ms`, `last_success`
