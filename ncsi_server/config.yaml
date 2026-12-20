@@ -1,7 +1,7 @@
 name: "NCSI Server"
-version: "1.3.1"
+version: "1.4.0"
 slug: "ncsi_server"
-description: "Servidor central de checagem de conectividade (NCSI Windows, Android e internet real) para redes locais"
+description: "Sondas HTTP locais para Windows, Android, ChromeOS, Apple, Linux e Firefox"
 url: "https://github.com/lucaslucian/ncsi-gen204/tree/main/ncsi_server"
 arch:
   - amd64
@@ -15,7 +15,7 @@ host_network: true
 ports:
   "80/tcp": 80
 ports_description:
-  "80/tcp": "Porta HTTP para as sondas NCSI/Android (Windows espera porta 80 fixa)"
+  "80/tcp": "Sondas HTTP de conectividade"
 
 options:
   allowed_subnet: "10.0.0.0/24"
@@ -24,6 +24,16 @@ options:
     subnet_filter: false
     internet_check: true
     android_check: true
+    windows: true
+    windows_legacy: true
+    chromeos: true
+    apple: false
+    networkmanager: false
+    ubuntu: false
+    debian: false
+    fedora: false
+    arch: false
+    firefox: false
     ipv6: true
   internet_check:
     interval_seconds: 60
@@ -42,6 +52,16 @@ schema:
     subnet_filter: "bool"
     internet_check: "bool"
     android_check: "bool"
+    windows: "bool?"
+    windows_legacy: "bool?"
+    chromeos: "bool?"
+    apple: "bool?"
+    networkmanager: "bool?"
+    ubuntu: "bool?"
+    debian: "bool?"
+    fedora: "bool?"
+    arch: "bool?"
+    firefox: "bool?"
     ipv6: "bool"
   internet_check:
     interval_seconds: "int(10,3600)"

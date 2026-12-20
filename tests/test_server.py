@@ -40,16 +40,22 @@ class ServerTests(unittest.TestCase):
     def serve(self, ipv6=False):
         cls, host = (n.IPv6Server, "::1") if ipv6 else (n.ThreadingHTTPServer, "127.0.0.1")
         server = cls((host, 0), n.NCSIHandler)
+        # Espere os handlers finalizarem antes de remover os logs temporários.
+        server.daemon_threads = False
         self.addCleanup(server.server_close)
         threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
         self.addCleanup(server.shutdown)
         self.address = (host, server.server_port)
 
-    def request(self, path, status, method="GET"):
+    def request(self, path, status, method="GET", host=None, agent=""):
         conn = http.client.HTTPConnection(*self.address, timeout=2)
         try:
-            conn.request(method, path)
+            headers = {"User-Agent": agent}
+            if host:
+                headers["Host"] = host
+            conn.request(method, path, headers=headers)
             response = conn.getresponse()
+            self.headers = response.headers
             self.assertEqual(response.status, status)
             if status == 405:
                 self.assertEqual(response.getheader("Allow"), "GET, HEAD")
@@ -73,6 +79,92 @@ class ServerTests(unittest.TestCase):
         self.request("/", 405, "CUSTOM")
         stats = json.loads(self.request("/health", 200))["requests"]
         self.assertEqual((stats["total"], stats["method_not_allowed"], stats["redirect"]), (9, 2, 1))
+
+    def test_compatibility_defaults(self):
+        self.serve()
+        n.CONFIG["features"]["internet_check"] = False
+        self.request("/hotspot-detect.html", 404, host="captive.apple.com")
+        self.request("/generate_204", 404, host="firefox-portal-detection.com")
+        self.request("/generate_204", 204, host="connectivitycheck.android.com")
+        self.request("/networkmanager", 404)
+        self.request("/", 404, host="connectivity-check.ubuntu.com")
+        self.request("/ncsi.txt", 200, host="www.msftncsi.com")
+        self.options["features"].update(windows=False, windows_legacy=False,
+                                        internet_check=False, apple=True)
+        n.OPTIONS_PATH.write_text(json.dumps(self.options))
+        n.apply_config(n.load_options())
+        self.request("/connecttest.txt", 404)
+        self.request("/redirect", 404)
+        self.request("/ncsi.txt", 404)
+        self.request("/hotspot-detect.html", 200, host="captive.apple.com")
+
+    def test_apple_host_and_head(self):
+        self.serve()
+        n.CONFIG["features"].update(apple=True, internet_check=False)
+        path = "/hotspot-detect.html"
+        self.request(path, 404, host="example.org")
+        body = self.request(path, 200, host="Captive.Apple.Com.:80")
+        self.assertEqual(body, b"<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>")
+        self.assertEqual(self.headers["Content-Type"], "text/html")
+        self.assertEqual(self.request(path, 200, "HEAD", host="captive.apple.com"), b"")
+        self.assertEqual(int(self.headers["Content-Length"]), len(body))
+        self.request("/generate_204", 404, host="captive.apple.com")
+        self.assertEqual(n.get_stats_snapshot()["apple"], 2)
+
+    def test_linux_probes(self):
+        self.serve()
+        nm = b"NetworkManager is online"
+        cases = [
+            ("networkmanager", "ha.local", "/networkmanager", 200, nm),
+            ("ubuntu", "connectivity-check.ubuntu.com", "/", 204, b""),
+            ("debian", "network-test.debian.org", "/nm", 200, nm),
+            ("arch", "ping.archlinux.org", "/nm-check.txt", 200, nm),
+            ("fedora", "fedoraproject.org", "/static/hotspot.txt", 200, b"OK"),
+            ("fedora", "ha.local", "/static/hotspot.txt", 200, b"OK"),
+        ]
+        for feature, host, path, status, expected in cases:
+            with self.subTest(feature=feature, host=host):
+                n.CONFIG["features"][feature] = True
+                n.CONFIG["features"]["internet_check"] = True
+                self.request(path, 503, host=host)
+                self.assertNotIn("X-NetworkManager-Status", self.headers)
+                n.CONFIG["features"]["internet_check"] = False
+                self.assertEqual(self.request(path, status, host=host), expected)
+                self.assertEqual(self.headers["X-NetworkManager-Status"], "online")
+                n.CONFIG["features"][feature] = False
+                self.request(path, 404, host=host)
+        self.request("/", 404, host="ha.local")
+
+    def test_firefox(self):
+        self.serve()
+        n.CONFIG["features"].update(firefox=True, android_check=False)
+        host = "firefox-portal-detection.com"
+        self.request("/generate_204", 503, host=host)
+        with patch.object(n, "tcp_check", side_effect=lambda ip, *_: ":" not in ip):
+            n.update_internet_status(n.CONFIG)
+        self.request("/generate_204", 204, host=host)
+        self.assertEqual(self.request("/success.txt?ipv4", 200, host=host), b"success")
+        self.request("/success.txt?ipv6", 503, host=host)
+        self.assertEqual(self.request("/canonical.html", 200, host="detectportal.firefox.com"),
+                         b'<meta http-equiv="refresh" content="0;url=https://support.mozilla.org/kb/captive-portal"/>')
+        self.assertEqual(n.get_stats_snapshot()["firefox_connectivity"], 2)
+        self.request("/generate_204", 404, host="connectivitycheck.android.com")
+
+    def test_shared_google_probe(self):
+        self.serve()
+        n.CONFIG["features"]["internet_check"] = False
+        host = "connectivitycheck.gstatic.com"
+        path = "/generate_204"
+        for agent in ("Android", "Mozilla/5.0 (X11; CrOS x86_64)", ""):
+            self.request(path, 204, host=host, agent=agent)
+        stats = n.get_stats_snapshot()
+        self.assertEqual([stats[k] for k in ("android", "chromeos", "google_shared")], [1, 1, 1])
+        n.CONFIG["features"]["chromeos"] = False
+        self.request(path, 404, host=host, agent="CrOS x86_64")
+        self.request(path, 204, host=host, agent="Android")
+        n.CONFIG["features"].update(android_check=False, chromeos=True)
+        self.request(path, 404, host=host)
+        self.request(path, 204, host=host, agent="ChromeOS")
 
     def test_filter(self):
         self.serve()

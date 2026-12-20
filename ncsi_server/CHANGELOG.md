@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0 — 2026-12-20
+
+- Sondas HTTP opcionais para Apple, NetworkManager, Ubuntu, Debian, Fedora, Arch Linux e Firefox.
+- Controles para Windows, Windows legado e ChromeOS e contadores por sonda em `/health`.
+- Instalação pelo My Home Assistant e exemplos de configuração e testes por domínio.
+
 ## 1.3.1 — 2026-12-20
 
 - Retenção de seis horas com limpeza por minuto e teto global de 50 MiB.

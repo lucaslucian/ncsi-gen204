@@ -1,23 +1,72 @@
 # NCSI Server
 
-O add-on responde às sondas HTTP do Windows e do Android na porta 80 do
-Home Assistant. Por padrão, o teste mede o acesso TCP do servidor
-aos destinos abaixo. Cada cliente pode ter rotas ou restrições diferentes.
+O servidor atende HTTP na porta 80 do Home Assistant. Ele verifica a saída
+do próprio servidor. Clientes em outras redes podem ter regras de acesso diferentes.
 
-## Endpoints expostos
+## Sondas HTTP
 
-| Endpoint | Usado por | Resposta OK | Resposta sem internet |
-|---|---|---|---|
-| `GET /connecttest.txt` | Windows NCSI | `200` `"Microsoft Connect Test"` | `503` `"No Internet"` |
-| `GET /ncsi.txt` | Windows NCSI (legado) | `200` `"Microsoft NCSI"` | `503` `"No Internet"` |
-| `GET /redirect` | Windows (sonda de redirect) | `204` sempre | `204` sempre |
-| `GET /generate_204`, `/gen_204` | Android | `204` sem corpo | `503` `"No Internet"` |
-| `GET /health` | Monitoramento externo | `200` com status detalhado | `200` com status detalhado |
+Em **Configuração**, ative as opções desejadas em `features`. Na tabela,
+cada opção omite esse prefixo. Para testar um domínio, aponte o registro A
+local para o IPv4 do Home Assistant. Use AAAA somente se o IPv6 estiver operacional.
 
-Use GET ou HEAD. Outros métodos recebem 405. Rotas desconhecidas ou
-desativadas recebem 404. As rotas /ncsi/connecttest.txt e /ncsi/ncsi.txt
-também funcionam. O /health local continua acessível para o Docker mesmo
-com o filtro ativo. Consulte internet.available no JSON para o estado da rede.
+| Plataforma | Opção | Domínio ou servidor | Caminho | Sucesso |
+|---|---|---|---|---|
+| Windows | `windows` | `www.msftconnecttest.com`, `ipv6.msftconnecttest.com` | `/connecttest.txt` | 200, Microsoft Connect Test |
+| Windows legado | `windows_legacy` | `www.msftncsi.com` | `/ncsi.txt` | 200, Microsoft NCSI |
+| Android | `android_check` | `connectivitycheck.android.com`, `connectivitycheck.gstatic.com` | `/generate_204`, `/gen_204` | 204 |
+| ChromeOS | `chromeos` | `connectivitycheck.gstatic.com` | `/generate_204` | 204 |
+| Apple | `apple` | `captive.apple.com` | `/hotspot-detect.html` | 200, HTML com Success |
+| NetworkManager | `networkmanager` | IP do Home Assistant | `/networkmanager` | 200, NetworkManager is online |
+| Ubuntu | `ubuntu` | `connectivity-check.ubuntu.com` | `/` | 204 |
+| Debian | `debian` | `network-test.debian.org` | `/nm` | 200, NetworkManager is online |
+| Fedora | `fedora` | IP do Home Assistant | `/static/hotspot.txt` | 200, OK |
+| Arch Linux | `arch` | `ping.archlinux.org` | `/nm-check.txt` | 200, NetworkManager is online |
+| Firefox | `firefox` | `firefox-portal-detection.com` | `/generate_204` | 204 |
+| Firefox legado | `firefox` | `detectportal.firefox.com` | `/canonical.html` | 200, HTML de detecção |
+| Firefox IPv4 e IPv6 | `firefox` | Ambos os domínios do Firefox | `/success.txt?ipv4` ou `/success.txt?ipv6` | 200, success |
+
+**Padrões.** Windows, Windows legado, Android e ChromeOS vêm ativos.
+As demais opções vêm desativadas. Cada rota aceita GET e HEAD.
+Os códigos 403, 404, 405 e 503 indicam, respectivamente, rede bloqueada,
+sonda desconhecida ou desativada, método inválido e conexão sem confirmação.
+O Windows também aceita os caminhos locais `/ncsi/connecttest.txt` e
+`/ncsi/ncsi.txt`. A rota `/redirect` responde 204 mesmo sem internet quando
+a opção Windows está ativa.
+
+**Android e ChromeOS.** No domínio compartilhado, o servidor usa o
+`User-Agent` para reconhecer ChromeOS e Android. Sem identificação,
+o contador é `google_shared` e vale a opção `android_check`.
+Esses contadores representam requisições, não dispositivos únicos.
+
+**Linux.** As respostas de sucesso incluem `X-NetworkManager-Status: online`.
+O endereço consultado depende da distribuição e da configuração do cliente.
+Evite redirecionar `fedoraproject.org` inteiro, pois isso também afeta o site.
+No Fedora, configure a URI do NetworkManager como
+`http://IP_DO_HA/static/hotspot.txt` com `response=OK`. Para usar a opção
+genérica, configure o arquivo `/etc/NetworkManager/conf.d/90-ncsi.conf`
+no cliente e recarregue a configuração do NetworkManager.
+
+```ini
+[connectivity]
+uri=http://IP_DO_HA/networkmanager
+response=NetworkManager is online
+```
+
+**DNS e HTTPS.** Várias rotas dependem do domínio no cabeçalho HTTP
+`Host`. Acessar somente o IP pode retornar 404. O redirecionamento DNS
+também afeta HTTPS, que exige certificado válido do domínio original.
+Teste primeiro em um cliente. Se houver falhas de TLS, remova a regra DNS.
+
+**Diagnóstico.** Acesse `http://IP_DO_HA/health` e consulte
+`internet.available`, `internet.ipv4`, `internet.ipv6` e `requests`.
+O teste local do Docker permanece disponível com o filtro ativo.
+Para testar uma sonda habilitada sem mudar o DNS, substitua `IP_DO_HA`
+pelo IPv4 do servidor.
+
+```bash
+curl -i --resolve captive.apple.com:80:IP_DO_HA http://captive.apple.com/hotspot-detect.html
+curl -i --resolve connectivity-check.ubuntu.com:80:IP_DO_HA http://connectivity-check.ubuntu.com/
+```
 
 ## Configuração do add-on
 
@@ -96,8 +145,8 @@ A retenção do console do Home Assistant é independente.
 
 ### 1. DNS interno
 
-No seu servidor DNS, aponte os seguintes domínios para o IP da
-instância do Home Assistant:
+Para as sondas padrão, use apenas os registros necessários na sua rede.
+Para Windows legado, inclua também `www.msftncsi.com` apontando para o IPv4 do HA.
 
 ```
 www.msftconnecttest.com        -> IP_do_HA
@@ -115,7 +164,8 @@ Para `dns.msftncsi.com`, você tem duas opções:
 
 ### 2. Registro do Windows (`.reg`)
 
-Nos clientes Windows, importe um `.reg` ajustando as chaves em
+Somente se escolheu a opção via registro, substitua `IP_DO_HA` pelo IPv4
+do servidor e importe o `.reg` nos clientes Windows. As chaves ficam em
 `HKLM\SYSTEM\CurrentControlSet\Services\NlaSvc\Parameters\Internet`:
 
 ```reg
@@ -184,9 +234,9 @@ curl -i http://IP_DO_HA/generate_204
 curl -i http://IP_DO_HA/health
 ```
 
-Um `curl` retornando `200`/`204` confirma que o add-on está
-respondendo. Se vier `503`, o add-on está de pé mas concluiu que não
-há internet real — confira `internet_check` nos logs.
+Um HTTP 200 em `/health` confirma que o servidor respondeu. Se uma sonda
+retornar 503, confira o estado da família de IP do cliente e a última
+checagem em `/health`.
 
 ## Troubleshooting
 

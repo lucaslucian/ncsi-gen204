@@ -17,6 +17,36 @@ configuration:
   features.android_check:
     name: "Checagem Android"
     description: "Responde /generate_204 e /gen_204 (checagem de conectividade do Android)"
+  features.windows:
+    name: "Windows NCSI"
+    description: "Ativa as sondas HTTP de Windows NCSI"
+  features.windows_legacy:
+    name: "Windows NCSI (legado)"
+    description: "Ativa as sondas HTTP de Windows NCSI (legado)"
+  features.chromeos:
+    name: "ChromeOS"
+    description: "Ativa as sondas HTTP de ChromeOS"
+  features.apple:
+    name: "Apple"
+    description: "Ativa as sondas HTTP de Apple"
+  features.networkmanager:
+    name: "NetworkManager"
+    description: "Ativa as sondas HTTP de NetworkManager"
+  features.ubuntu:
+    name: "Ubuntu"
+    description: "Ativa as sondas HTTP de Ubuntu"
+  features.debian:
+    name: "Debian"
+    description: "Ativa as sondas HTTP de Debian"
+  features.fedora:
+    name: "Fedora"
+    description: "Ativa as sondas HTTP de Fedora"
+  features.arch:
+    name: "Arch Linux"
+    description: "Ativa as sondas HTTP de Arch Linux"
+  features.firefox:
+    name: "Firefox"
+    description: "Ativa as sondas HTTP de Firefox"
   features.ipv6:
     name: "IPv6"
     description: "Inclui alvos IPv6 na checagem de conectividade de internet"

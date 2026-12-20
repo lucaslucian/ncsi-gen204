@@ -1,15 +1,12 @@
 # NCSI Server
 
-Servidor central de checagem de conectividade — resolve o
-"Sem Internet, protegida" do Windows e o equivalente no Android em
-redes locais isoladas ou com proxy/firewall bloqueando os domínios
-reais da Microsoft/Google.
+Sondas HTTP de conectividade para Windows, Android, ChromeOS, Apple, Linux e Firefox.
 
-- ✅ Sondas NCSI do Windows (`connecttest.txt`, `ncsi.txt`)
-- ✅ Checagem do Android (`generate_204`)
-- ✅ Verificação real de internet via Google e Cloudflare (IPv4 + IPv6)
-- ✅ Sensores automáticos no Home Assistant
-- ✅ Todas as funções configuráveis pela UI, sem editar JSON
+## Primeiros passos
 
-Veja a aba **Documentação** para arquitetura, endpoints, configuração
-de clientes Windows/Android e troubleshooting.
+1. Confirme que a porta **80/TCP** do Home Assistant está livre e clique em **Instalar**.
+2. Em **Configuração**, selecione as sondas. Windows, Android e ChromeOS vêm ativos.
+3. Inicie o aplicativo e abra `http://IP_DO_HA/health` com o endereço do Home Assistant.
+4. Na aba **Documentação**, consulte **Sondas HTTP** e configure o DNS local dos clientes.
+
+O servidor verifica a conexão por IPv4 e IPv6. As sondas HTTPS dos clientes continuam dependendo dos servidores originais.

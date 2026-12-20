@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """
-Add-on Home Assistant: servidor NCSI (Windows), generate_204 (Android) e
-checagem real de internet via Google/Cloudflare (IPv4 + IPv6).
+Servidor de sondas HTTP e verificação de conectividade IPv4 e IPv6.
 
 Configuração vem de /data/options.json (preenchido pelo HA a partir da
 tela de opções do add-on, ver config.yaml).
@@ -31,7 +30,7 @@ from pathlib import Path
 import urllib.request
 
 OPTIONS_PATH = Path("/data/options.json")
-ADDON_VERSION = "1.3.1"
+ADDON_VERSION = "1.4.0"
 
 LOG_DIR = Path("/data")
 SUPERVISOR_TOKEN = os.environ.get("SUPERVISOR_TOKEN")
@@ -51,6 +50,73 @@ INTERNET_TARGETS = [
 CONNECT_TEST_BODY = b"Microsoft Connect Test"
 NCSI_BODY = b"Microsoft NCSI"
 NO_INTERNET_BODY = b"No Internet"
+
+
+# Opções adicionais são opcionais para instalações anteriores à 1.4.
+PROBE_DEFAULTS = {
+    "windows": True, "windows_legacy": True, "chromeos": True,
+    "apple": False, "networkmanager": False, "ubuntu": False,
+    "debian": False, "fedora": False, "arch": False, "firefox": False,
+}
+
+APPLE_BODY = b"<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>"
+FIREFOX_BODY = (b'<meta http-equiv="refresh" '
+                b'content="0;url=https://support.mozilla.org/kb/captive-portal"/>')
+NM_BODY = b"NetworkManager is online"
+NM_PROBES = {"networkmanager", "ubuntu", "debian", "fedora", "arch"}
+FIREFOX_HOSTS = {"detectportal.firefox.com", "firefox-portal-detection.com"}
+# Domínios conhecidos só atendem aos respectivos caminhos.
+HOST_ROUTES = {
+    "www.msftconnecttest.com": {"/connecttest.txt": "connecttest", "/redirect": "redirect"},
+    "ipv6.msftconnecttest.com": {"/connecttest.txt": "connecttest", "/redirect": "redirect"},
+    "www.msftncsi.com": {"/ncsi.txt": "ncsi"},
+    "captive.apple.com": {"/hotspot-detect.html": "apple"},
+    "connectivity-check.ubuntu.com": {"/": "ubuntu"},
+    "network-test.debian.org": {"/nm": "debian"},
+    "fedoraproject.org": {"/static/hotspot.txt": "fedora"},
+    "ping.archlinux.org": {"/nm-check.txt": "arch"},
+}
+LOCAL_ROUTES = {
+    "/connecttest.txt": "connecttest", "/ncsi/connecttest.txt": "connecttest",
+    "/ncsi.txt": "ncsi", "/ncsi/ncsi.txt": "ncsi", "/redirect": "redirect",
+    "/networkmanager": "networkmanager", "/static/hotspot.txt": "fedora",
+}
+BODIES = {
+    "connecttest": CONNECT_TEST_BODY, "ncsi": NCSI_BODY, "apple": APPLE_BODY,
+    "networkmanager": NM_BODY, "debian": NM_BODY, "arch": NM_BODY, "fedora": b"OK",
+    "firefox_legacy": FIREFOX_BODY, "firefox_connectivity": b"success",
+}
+
+
+def match_probe(host, path, agent):
+    if host in FIREFOX_HOSTS:
+        return {"/generate_204": "firefox", "/canonical.html": "firefox_legacy",
+                "/success.txt": "firefox_connectivity"}.get(path)
+    if host in HOST_ROUTES:
+        return HOST_ROUTES[host].get(path)
+    if path in ("/generate_204", "/gen_204"):
+        if host == "connectivitycheck.android.com":
+            return "android"
+        if any(marker in agent for marker in ("cros ", "chromeos", "shill")):
+            return "chromeos"
+        if host == "connectivitycheck.gstatic.com" and "android" not in agent:
+            return "google_shared"
+        return "android"
+    if host in ("connectivitycheck.android.com", "connectivitycheck.gstatic.com"):
+        return None
+    return LOCAL_ROUTES.get(path)
+
+
+def probe_enabled(probe, features):
+    if probe in ("android", "google_shared"):
+        return features["android_check"]
+    if probe in ("connecttest", "redirect"):
+        return features["windows"]
+    if probe == "ncsi":
+        return features["windows_legacy"]
+    if probe and probe.startswith("firefox"):
+        return features["firefox"]
+    return features.get(probe, False)
 
 
 def parse_targets(value):
@@ -82,6 +148,7 @@ def load_options():
             "subnet_filter": False,
             "internet_check": True,
             "android_check": True,
+            **PROBE_DEFAULTS,
             "ipv6": True,
         },
         "internet_check": {
@@ -109,7 +176,8 @@ def load_options():
             raise ValueError(key)
         if isinstance(default, dict):
             for field, initial in default.items():
-                if field not in value and field not in ("targets", "verbose_requests"):
+                if (field not in value and field not in PROBE_DEFAULTS
+                        and field not in ("targets", "verbose_requests")):
                     raise ValueError(f"Campo ausente: {key}.{field}")
                 item = value.get(field, initial)
                 if field == "targets" and item is None:
@@ -372,6 +440,17 @@ _stats = {
     "connecttest": 0,
     "ncsi": 0,
     "android": 0,
+    "google_shared": 0,
+    "chromeos": 0,
+    "apple": 0,
+    "networkmanager": 0,
+    "ubuntu": 0,
+    "debian": 0,
+    "fedora": 0,
+    "arch": 0,
+    "firefox": 0,
+    "firefox_legacy": 0,
+    "firefox_connectivity": 0,
     "health": 0,
     "redirect": 0,
     "forbidden": 0,
@@ -517,9 +596,11 @@ class NCSIHandler(BaseHTTPRequestHandler):
     def _client_ip(self):
         return self.client_address[0]
 
-    def _send(self, body: bytes, status=200, content_type="text/plain"):
+    def _send(self, body: bytes, status=200, content_type="text/plain", nm=False):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
+        if nm:
+            self.send_header("X-NetworkManager-Status", "online")
         if status != 204:
             self.send_header("Content-Length", str(len(body)))
         if status == 405:
@@ -532,7 +613,9 @@ class NCSIHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def _handle(self):
-        path = self.path.split("?", 1)[0].rstrip("/")
+        path, _, query = self.path.partition("?")
+        path = path.rstrip("/") or "/"
+        host = self.headers.get("Host", "").lower().partition(":")[0].rstrip(".")
         client_ip = self._client_ip()
 
         if self.command not in ("GET", "HEAD"):
@@ -548,55 +631,34 @@ class NCSIHandler(BaseHTTPRequestHandler):
             log_request(client_ip, self.command, path, 403, "fora da subnet", level="WARN")
             return
 
-        data = internet_snapshot()
-        family = "ipv6" if ":" in client_ip else "ipv4"
-        internet_ok = not data["enabled"] or (data["available"] and data[family])
-
-        if path in ("/connecttest.txt", "/ncsi/connecttest.txt"):
-            bump_stat("connecttest")
-            if internet_ok:
-                self._send(CONNECT_TEST_BODY)
-                log_request(client_ip, self.command, path, 200, "connecttest")
-            else:
-                self._send(NO_INTERNET_BODY, 503)
-                log_request(client_ip, self.command, path, 503, "sem internet", level="WARN")
-
-        elif path in ("/ncsi.txt", "/ncsi/ncsi.txt"):
-            bump_stat("ncsi")
-            if internet_ok:
-                self._send(NCSI_BODY)
-                log_request(client_ip, self.command, path, 200, "ncsi")
-            else:
-                self._send(NO_INTERNET_BODY, 503)
-                log_request(client_ip, self.command, path, 503, "sem internet", level="WARN")
-
-        elif path == "/redirect":
-            bump_stat("redirect")
-            self._send(b"", 204)
-            log_request(client_ip, self.command, path, 204)
-
-        elif CONFIG["features"]["android_check"] and path in ("/generate_204", "/gen_204"):
-            bump_stat("android")
-            if internet_ok:
-                self._send(b"", 204)
-                log_request(client_ip, self.command, path, 204, "android")
-            else:
-                self._send(NO_INTERNET_BODY, 503)
-                log_request(client_ip, self.command, path, 503, "android, sem internet", level="WARN")
-
-        elif path == "/health":
-            # Sempre disponível, independente de qualquer feature flag:
-            # é infraestrutura usada pelo HEALTHCHECK do Supervisor,
-            # não uma função opcional (ver DOCS.md).
+        if path == "/health":
             bump_stat("health")
-            body = build_health_payload()
-            self._send(body, 200, content_type="application/json")
+            self._send(build_health_payload(), content_type="application/json")
             log_request(client_ip, self.command, path, 200, "health")
+            return
 
-        else:
+        probe = match_probe(host, path, self.headers.get("User-Agent", "").lower())
+        if not probe_enabled(probe, CONFIG["features"]):
             bump_stat("not_found")
             self._send(b"Not Found", 404)
             log_request(client_ip, self.command, path, 404, level="WARN")
+            return
+
+        bump_stat(probe)
+        data = internet_snapshot()
+        family = "ipv6" if ":" in client_ip else "ipv4"
+        if probe == "firefox_connectivity" and query in ("ipv4", "ipv6"):
+            family = query
+        if probe != "redirect" and data["enabled"] and not (data["available"] and data[family]):
+            self._send(NO_INTERNET_BODY, 503)
+            log_request(client_ip, self.command, path, 503, probe, level="WARN")
+            return
+
+        body = BODIES.get(probe, b"")
+        status = 200 if body else 204
+        mime = "text/html" if probe in ("apple", "firefox_legacy") else "text/plain"
+        self._send(body, status, mime, nm=probe in NM_PROBES)
+        log_request(client_ip, self.command, path, status, probe)
 
     def __getattr__(self, name):
         # BaseHTTPRequestHandler procura do_<método> e enviaria 501 por padrão.

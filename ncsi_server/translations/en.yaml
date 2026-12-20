@@ -17,6 +17,36 @@ configuration:
   features.android_check:
     name: "Android check"
     description: "Respond to /generate_204 and /gen_204 (Android connectivity check)"
+  features.windows:
+    name: "Windows NCSI"
+    description: "Enable HTTP probes for Windows NCSI"
+  features.windows_legacy:
+    name: "Windows NCSI (legacy)"
+    description: "Enable HTTP probes for Windows NCSI (legacy)"
+  features.chromeos:
+    name: "ChromeOS"
+    description: "Enable HTTP probes for ChromeOS"
+  features.apple:
+    name: "Apple"
+    description: "Enable HTTP probes for Apple"
+  features.networkmanager:
+    name: "NetworkManager"
+    description: "Enable HTTP probes for NetworkManager"
+  features.ubuntu:
+    name: "Ubuntu"
+    description: "Enable HTTP probes for Ubuntu"
+  features.debian:
+    name: "Debian"
+    description: "Enable HTTP probes for Debian"
+  features.fedora:
+    name: "Fedora"
+    description: "Enable HTTP probes for Fedora"
+  features.arch:
+    name: "Arch Linux"
+    description: "Enable HTTP probes for Arch Linux"
+  features.firefox:
+    name: "Firefox"
+    description: "Enable HTTP probes for Firefox"
   features.ipv6:
     name: "IPv6"
     description: "Include IPv6 targets in the internet connectivity check"

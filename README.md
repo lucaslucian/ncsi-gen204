@@ -1,48 +1,51 @@
 # NCSI Server para Home Assistant
 
-[![Validar NCSI](https://github.com/lucaslucian/ncsi-gen204/actions/workflows/build.yaml/badge.svg)](https://github.com/lucaslucian/ncsi-gen204/actions/workflows/build.yaml)
-
-Responde localmente às sondas HTTP do Windows e do Android. Por padrão,
-o servidor verifica a conexão com Google e Cloudflare antes de indicar
-acesso à internet.
+Responde às sondas HTTP de conectividade na rede local e publica o estado da internet no Home Assistant.
 
 ## Instalação
 
-1. Confira se a porta TCP 80 do Home Assistant está livre e se você pode editar o DNS local.
-2. Na loja de add-ons, abra **⋮ → Repositórios** e adicione
-   `https://github.com/lucaslucian/ncsi-gen204`.
-3. Instale **NCSI Server** em um host amd64 ou aarch64.
-4. Em **Configuração**, defina as redes permitidas e ative o filtro para restringir o acesso.
-   Com o filtro ativo, CIDR vazio bloqueia a respectiva família de IP.
-5. Inicie o add-on e acesse `http://IP_DO_HA/health` de uma rede permitida.
+Você precisa de um Home Assistant com loja de aplicativos, porta **80/TCP** livre e acesso ao DNS da rede. Arquiteturas compatíveis: `amd64` e `aarch64`.
 
-## Configuração dos clientes
+[![Adicionar repositório ao Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Flucaslucian%2Fncsi-gen204)
 
-Aponte `www.msftconnecttest.com`, `connectivitycheck.gstatic.com` e
-`connectivitycheck.android.com` para o IPv4 do Home Assistant no DNS interno.
-Para o Windows, confira também a [sonda DNS e as opções de IPv6](ncsi_server/DOCS.md#configurando-os-clientes).
+1. Clique no botão acima e confirme a adição do repositório.
+2. Na loja de aplicativos, procure **NCSI Server** e clique em **Instalar**.
+3. Em **Configuração**, selecione as sondas desejadas. Windows, Android e ChromeOS vêm ativos.
+4. Clique em **Iniciar** e abra `http://IP_DO_HA/health`. Substitua `IP_DO_HA` pelo IP do Home Assistant.
+
+<details>
+<summary>Adicionar o repositório manualmente</summary>
+
+Abra **Configurações → Aplicativos → Instalar aplicativo → ⋮ → Repositórios**.
+Em versões anteriores, procure **Complementos**. Cole o endereço abaixo e clique em **Adicionar**.
+
+```text
+https://github.com/lucaslucian/ncsi-gen204
+```
+
+</details>
+
+## DNS da rede
+
+Crie registros locais apontando somente os domínios necessários para o IP do Home Assistant.
+
+| Plataforma | Domínios |
+|---|---|
+| Windows | `www.msftconnecttest.com` |
+| Android e ChromeOS | `connectivitycheck.gstatic.com`, `connectivitycheck.android.com` |
+
+Para Windows, confira também a [sonda DNS](ncsi_server/DOCS.md#configurando-os-clientes). Para Apple, Linux e Firefox, consulte a [tabela de sondas](ncsi_server/DOCS.md#sondas-http) antes de alterar o DNS.
+
+O servidor atende **HTTP na porta 80**. Validações HTTPS e DNS privado podem impedir a detecção local. Mantenha o serviço restrito à rede interna.
 
 ## Verificação
 
-- `/connecttest.txt` deve retornar **Microsoft Connect Test**.
-- `/generate_204` deve retornar **204** sem conteúdo.
-- `/health` mostra o estado da rede, as latências e as requisições.
+Com a internet disponível, abra `http://www.msftconnecttest.com/connecttest.txt` a partir de um cliente configurado. A resposta esperada é `Microsoft Connect Test`. Confira o contador `requests.connecttest` em `/health` para confirmar que a consulta chegou ao servidor local.
 
-Os arquivos locais guardam até **6 horas de logs** (50 MiB no total).
-Em **Destinos de teste**, use IPs ou URLs com IP literal para substituir
-os destinos padrão. Configure ao menos um destino por família de IP usada.
-
-O código 503 indica que a conexão ainda não foi confirmada. Em uma rede
-isolada, desligue `features.internet_check` se quiser que as sondas
-indiquem conexão mesmo sem saída para a internet.
-
-[Configuração, sensores e diagnóstico](ncsi_server/DOCS.md) · [Histórico](ncsi_server/CHANGELOG.md) · [Relatar problema](https://github.com/lucaslucian/ncsi-gen204/issues)
+[Documentação](ncsi_server/DOCS.md) · [Histórico de versões](ncsi_server/CHANGELOG.md) · [Relatar problema](https://github.com/lucaslucian/ncsi-gen204/issues)
 
 ## Licença
 
-Use, modifique e distribua livremente. Sem garantias — teste antes de
-aplicar em produção.
-
----
+Use, modifique e distribua livremente. Sem garantias. Teste antes de aplicar em produção.
 
 *Este projeto foi desenvolvido com o auxílio de IA (Claude, da Anthropic).*
